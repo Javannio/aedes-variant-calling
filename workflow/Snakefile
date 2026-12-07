@@ -40,19 +40,9 @@ VARIANT_DIR = config["output"]["variant_dir"]
 QC_DIR = config["output"]["qc_dir"]
 LOGS_DIR = config["output"]["logs_dir"]
 
-# Overlapping mates double-count the same fragment bases — short-insert
-# libraries can have >90% overlapping pairs, which inflates caller GQ
-# (measured: -84% GQ>=20 calls after clipping). Every sample gets
-# `bam clipOverlap` after duplicate marking; it is a no-op for
-# long-insert libraries, and one rule keeps all samples comparable.
-CLIP_BAM = f"{ALIGNED_DIR}/{{sample}}.clipped.bam"
-
 # BAM consumed by the variant callers: recalibrated when BQSR runs with a
-# known-sites resource, otherwise the overlap-clipped markdup BAM (no copy
-# step). QC flagstat/coverage stay on the pre-clip markdup BAM so depth
-# describes the library as sequenced — the insert-peak gate flags where
-# clipping would remove double-counted depth.
-CALL_BAM = f"{ALIGNED_DIR}/{{sample}}.recal.bam" if USE_BQSR else CLIP_BAM
+# known-sites resource, otherwise the markdup BAM directly (no copy step).
+CALL_BAM = f"{ALIGNED_DIR}/{{sample}}.recal.bam" if USE_BQSR else f"{ALIGNED_DIR}/{{sample}}.markdup.bam"
 
 THREADS = config["tools"]["threads"]
 JAVA_MEM = config["tools"]["java_mem"]
@@ -126,14 +116,12 @@ TARGETS = (config.get("reporting") or {}).get("targets") or []
 
 # QC gates: thresholds from config `qc:` (defaults mirror config.yaml);
 # evaluated per sample after flagstat/coverage, before variant calling.
-# max_genotype_masked_fraction is evaluated post-mask by callable_stats.py.
 QC_GATES = {
     "enabled": True,
     "min_mapping_rate": 0.80,
     "min_coverage_depth": 10,
     "min_genome_fraction_covered": 0.80,
     "max_duplicate_rate": 0.50,
-    "max_genotype_masked_fraction": 0.95,
     **(config.get("qc") or {}),
 }
 GATE_FILES = expand(f"{QC_DIR}/gates/{{sample}}.gate.tsv", sample=SAMPLE_NAMES)
@@ -183,12 +171,7 @@ _BCFTOOLS = config["tools"]["bcftools"]
 _CALLER_BCFTOOLS = _BCFTOOLS.get(CALLER, {})
 SNP_FILTER = _CALLER_BCFTOOLS.get("snp_filter", _BCFTOOLS.get("snp_filter", "QUAL<30"))
 INDEL_FILTER = _CALLER_BCFTOOLS.get("indel_filter", _BCFTOOLS.get("indel_filter", "QUAL<30"))
-# Genotype-level mask (failing genotypes set to ./. ; sites kept), applied
-# PER SAMPLE after the cohort is split — never on the multi-sample cohort
-# VCF, where AD[0:1] would silently reference sample 0 for everyone.
-# Fixed thresholds for every sample (per-sample adaptation would make
-# samples non-comparable): DP>=4, GQ>=20, het-only allele balance.
-GENO_FILTER = _CALLER_BCFTOOLS.get("genotype_filter", _BCFTOOLS.get("genotype_filter", "FMT/DP<4 || FMT/GQ<20 || (GT=\"het\" && (FMT/AD[0:1]/(FMT/AD[0:0]+FMT/AD[0:1]))<0.2)"))
+GENO_FILTER = _CALLER_BCFTOOLS.get("genotype_filter", _BCFTOOLS.get("genotype_filter", "FMT/DP<10 || FMT/GQ<20"))
 EXCLUDE_BED = config["reference"].get("exclude_bed", "")
 
 def get_sample_info(wildcards):
@@ -199,7 +182,7 @@ def get_sample_info(wildcards):
 
 if USE_PARABRICKS:
     print(f"Using Parabricks (GPU): {PARABRICKS_IMAGE} | mode: {PARABRICKS_MODE}")
-print(f"Active filters ({CALLER}): site [SNP] {SNP_FILTER} | [INDEL] {INDEL_FILTER} | geno(post-split mask) {GENO_FILTER}")
+print(f"Active filters ({CALLER}): site [SNP] {SNP_FILTER} | [INDEL] {INDEL_FILTER} | geno {GENO_FILTER}")
 
 # ============================================================
 # TARGET RULE
@@ -279,11 +262,11 @@ if USE_PARABRICKS:
                 """
 
     # BQSR — only defined when a known-sites resource is configured;
-    # otherwise callers read the overlap-clipped BAM directly (no copy).
+    # otherwise callers read the markdup BAM directly (no copy).
     if USE_BQSR:
         rule pbrun_bqsr:
             input:
-                bam=CLIP_BAM,
+                bam=f"{ALIGNED_DIR}/{{sample}}.markdup.bam",
                 ref=REF_ABS,
                 known=KNOWN_VARIANTS,
                 fai=REF_FAI,
@@ -324,13 +307,10 @@ if USE_PARABRICKS:
                 """
 
     if PARABRICKS_MODE == "deepvariant":
-        # ancient(gate): a refreshed gate REPORT must not force a
-        # multi-hour caller rerun — gate failure still blocks (a failed
-        # gate job deletes its TSV, so this input goes missing).
         rule pbrun_variant_call:
             input:
                 bam=CALL_BAM,
-                gate=ancient(f"{QC_DIR}/gates/{{sample}}.gate.tsv"),
+                gate=f"{QC_DIR}/gates/{{sample}}.gate.tsv",
                 ref=REF_ABS,
                 fai=REF_FAI,
                 dictf=REF_DICT
@@ -360,7 +340,7 @@ if USE_PARABRICKS:
         rule pbrun_variant_call:
             input:
                 bam=CALL_BAM,
-                gate=ancient(f"{QC_DIR}/gates/{{sample}}.gate.tsv"),
+                gate=f"{QC_DIR}/gates/{{sample}}.gate.tsv",
                 ref=REF_ABS,
                 fai=REF_FAI,
                 dictf=REF_DICT
@@ -420,11 +400,11 @@ else:
             """
 
     # BQSR — only defined when a known-sites resource is configured;
-    # otherwise HaplotypeCaller reads the overlap-clipped BAM directly (no copy).
+    # otherwise HaplotypeCaller reads the markdup BAM directly (no copy).
     if USE_BQSR:
         rule bqsr:
             input:
-                bam=CLIP_BAM,
+                bam=f"{ALIGNED_DIR}/{{sample}}.markdup.bam",
                 ref=REF_ABS,
                 known=KNOWN_VARIANTS,
                 fai=REF_FAI,
@@ -458,7 +438,7 @@ else:
     rule haplotype_caller:
         input:
             bam=CALL_BAM,
-            gate=ancient(f"{QC_DIR}/gates/{{sample}}.gate.tsv"),
+            gate=f"{QC_DIR}/gates/{{sample}}.gate.tsv",
             ref=REF_ABS,
             fai=REF_FAI,
             dictf=REF_DICT
@@ -525,7 +505,7 @@ if USE_PARABRICKS and PARABRICKS_MODE == "deepvariant":
     rule genotype_gvcfs:
         input:
             gvcfs=expand(f"{VARIANT_DIR}/{{sample}}.g.vcf.gz", sample=INDIVIDUAL_NAMES),
-            gates=ancient(GATE_FILES),
+            gates=GATE_FILES,
             ref=REF_ABS
         output:
             vcf=f"{VARIANT_DIR}/cohort.raw.vcf.gz",
@@ -552,7 +532,7 @@ else:
     rule genotype_gvcfs:
         input:
             gvcfs=expand(f"{VARIANT_DIR}/{{sample}}.g.vcf.gz", sample=INDIVIDUAL_NAMES),
-            gates=ancient(GATE_FILES),
+            gates=GATE_FILES,
             ref=REF_ABS,
             fai=REF_FAI,
             dictf=REF_DICT
@@ -586,32 +566,6 @@ else:
 # ============================================================
 # SHARED RULES (both modes)
 # ============================================================
-
-# Overlap clipping on every sample, after duplicate marking and before
-# calling: bamUtil clipOverlap trims mate-overlapping bases so each
-# fragment position is counted once. Needs the coordinate-sorted markdup
-# BAM (mate information present). Output keeps coordinate order.
-# QC flagstat/coverage intentionally stay on the pre-clip markdup BAM —
-# gates describe the library as sequenced; the insert-peak WARN gate is
-# the diagnostic for double-counted depth, not a switch for this rule.
-rule clip_overlaps:
-    input:
-        bam=f"{ALIGNED_DIR}/{{sample}}.markdup.bam",
-        bai=f"{ALIGNED_DIR}/{{sample}}.markdup.bam.bai"
-    output:
-        bam=f"{ALIGNED_DIR}/{{sample}}.clipped.bam",
-        bai=f"{ALIGNED_DIR}/{{sample}}.clipped.bam.bai",
-        stats=f"{QC_DIR}/clipoverlap/{{sample}}.stats.txt"
-    threads: THREADS
-    log: f"{LOGS_DIR}/clip_overlap/{{sample}}.log"
-    conda: "../config/environment.yaml"
-    shell:
-        """
-        mkdir -p {ALIGNED_DIR} {QC_DIR}/clipoverlap {LOGS_DIR}/clip_overlap
-        bam clipOverlap --in {input.bam} --out {output.bam} --stats 2> {log}
-        cp {log} {output.stats}
-        samtools index -@{threads} -f {output.bam}
-        """
 
 # Trimming runs in both modes (Parabricks fq2bam does not trim).
 rule fastp:
@@ -668,9 +622,7 @@ rule coverage:
 rule qc_gate:
     input:
         flagstat=f"{QC_DIR}/flagstat/{{sample}}.flagstat.txt",
-        coverage=f"{QC_DIR}/coverage/{{sample}}.coverage.txt",
-        fastp_json=f"{QC_DIR}/fastp/{{sample}}_fastp.json",
-        script=f"{SCRIPTS_DIR}/qc_gates.py"
+        coverage=f"{QC_DIR}/coverage/{{sample}}.coverage.txt"
     output:
         tsv=f"{QC_DIR}/gates/{{sample}}.gate.tsv"
     params:
@@ -684,7 +636,6 @@ rule qc_gate:
             --sample {wildcards.sample} \
             --flagstat {input.flagstat} \
             --coverage {input.coverage} \
-            --fastp-json {input.fastp_json} \
             --gates '{params.gates}' \
             --out {output.tsv} \
             2> {log} || {{ cat {log} >&2; exit 1; }}
@@ -716,8 +667,7 @@ rule pool_allele_counts:
         bam=CALL_BAM,
         gate=f"{QC_DIR}/gates/{{sample}}.gate.tsv",
         ref=REF_ABS,
-        fai=REF_FAI,
-        script=f"{SCRIPTS_DIR}/pileup_report.py"
+        fai=REF_FAI
     output:
         tsv=f"{VARIANT_DIR}/{{sample}}.allele_counts.tsv.gz"
     params:
@@ -749,8 +699,7 @@ rule target_report:
         bam=CALL_BAM,
         gate=f"{QC_DIR}/gates/{{sample}}.gate.tsv",
         ref=REF_ABS,
-        fai=REF_FAI,
-        script=f"{SCRIPTS_DIR}/pileup_report.py"
+        fai=REF_FAI
     output:
         tsv=f"{VARIANT_DIR}/targets/{{sample}}.targets.tsv"
     params:
@@ -799,8 +748,7 @@ rule filter_variants:
     input:
         vcf=f"{VARIANT_DIR}/cohort.raw.vcf.gz",
         ref=REF_FASTA,
-        fai=REF_FAI,
-        script=f"{SCRIPTS_DIR}/check_filter_tags.py"
+        fai=REF_FAI
     output:
         vcf=f"{VARIANT_DIR}/cohort.filtered.vcf.gz",
         tbi=f"{VARIANT_DIR}/cohort.filtered.vcf.gz.tbi"
@@ -812,12 +760,11 @@ rule filter_variants:
         mkdir -p {VARIANT_DIR} {LOGS_DIR}
         # Fail loudly if an expression references tags this VCF lacks
         # (bcftools treats missing tags as false -> filters silently pass).
-        # The genotype mask is checked separately in mask_genotypes, where
-        # it is actually applied (per sample, post-split).
         python {SCRIPTS_DIR}/check_filter_tags.py \
             --vcf {input.vcf} --caller {CALLER} \
             --snp-filter '{SNP_FILTER}' \
             --indel-filter '{INDEL_FILTER}' \
+            --geno-filter '{GENO_FILTER}' \
             || {{ echo "Filter tag preflight failed (see above)"; exit 1; }}
         EXCLUDE=""
         if [ -n "{EXCLUDE_BED}" ] && [ -f "{EXCLUDE_BED}" ]; then
@@ -825,15 +772,15 @@ rule filter_variants:
         fi
         # Split multiallelics first (norm -m -any): every alternate allele is
         # then evaluated separately instead of being dropped by -m2 -M2.
-        # Site-level filters only here — genotypes stay intact for the
-        # per-sample mask rule (mask_genotypes) after split_vcf.
         bcftools norm -m -any -f {input.ref} -Ou {input.vcf} 2> {log} \
             | bcftools view -m2 -M2 -v snps $EXCLUDE -Ou - 2>> {log} \
-            | bcftools filter -e '{SNP_FILTER}' -s SNP_HARDFAIL -Oz -o {VARIANT_DIR}/.snps.tmp.vcf.gz 2>> {log}
+            | bcftools filter -e '{SNP_FILTER}' -s SNP_HARDFAIL -Ou - 2>> {log} \
+            | bcftools filter -e '{GENO_FILTER}' -S . -Oz -o {VARIANT_DIR}/.snps.tmp.vcf.gz 2>> {log}
         bcftools index -t {VARIANT_DIR}/.snps.tmp.vcf.gz
         bcftools norm -m -any -f {input.ref} -Ou {input.vcf} 2>> {log} \
             | bcftools view -m2 -M2 -v indels $EXCLUDE -Ou - 2>> {log} \
-            | bcftools filter -e '{INDEL_FILTER}' -s INDEL_HARDFAIL -Oz -o {VARIANT_DIR}/.indels.tmp.vcf.gz 2>> {log}
+            | bcftools filter -e '{INDEL_FILTER}' -s INDEL_HARDFAIL -Ou - 2>> {log} \
+            | bcftools filter -e '{GENO_FILTER}' -S . -Oz -o {VARIANT_DIR}/.indels.tmp.vcf.gz 2>> {log}
         bcftools index -t {VARIANT_DIR}/.indels.tmp.vcf.gz
         bcftools concat -a -Oz -o {output.vcf} \
             {VARIANT_DIR}/.snps.tmp.vcf.gz {VARIANT_DIR}/.indels.tmp.vcf.gz 2>> {log}
@@ -845,8 +792,8 @@ rule split_vcf:
     input:
         vcf=f"{VARIANT_DIR}/cohort.filtered.vcf.gz"
     output:
-        vcf=f"{VARIANT_DIR}/{{sample}}.split.vcf.gz",
-        tbi=f"{VARIANT_DIR}/{{sample}}.split.vcf.gz.tbi"
+        vcf=f"{VARIANT_DIR}/{{sample}}.filtered.vcf.gz",
+        tbi=f"{VARIANT_DIR}/{{sample}}.filtered.vcf.gz.tbi"
     threads: 2
     log: f"{LOGS_DIR}/split_vcf/{{sample}}.log"
     conda: "../config/environment.yaml"
@@ -857,65 +804,8 @@ rule split_vcf:
         bcftools index -t {output.vcf} 2>> {log}
         """
 
-# Genotype mask, per sample, AFTER the split: DP>=4, GQ>=20 and the
-# het-only allele-balance clause from GENO_FILTER. Applying it on the
-# cohort VCF would evaluate AD[0:1] against sample 0 for every sample,
-# so this is deliberately a separate post-split rule.
-rule mask_genotypes:
-    input:
-        vcf=f"{VARIANT_DIR}/{{sample}}.split.vcf.gz",
-        script=f"{SCRIPTS_DIR}/check_filter_tags.py"
-    output:
-        vcf=f"{VARIANT_DIR}/{{sample}}.filtered.vcf.gz",
-        tbi=f"{VARIANT_DIR}/{{sample}}.filtered.vcf.gz.tbi"
-    threads: 2
-    log: f"{LOGS_DIR}/mask_genotypes/{{sample}}.log"
-    conda: "../config/environment.yaml"
-    shell:
-        """
-        mkdir -p {VARIANT_DIR} {LOGS_DIR}/mask_genotypes
-        python {SCRIPTS_DIR}/check_filter_tags.py \
-            --vcf {input.vcf} --caller {CALLER} \
-            --geno-filter '{GENO_FILTER}' \
-            || {{ echo "Filter tag preflight failed (see above)"; exit 1; }}
-        bcftools filter -e '{GENO_FILTER}' -S . -O {BCFTOOLS_OT} \
-            -o {output.vcf} {input.vcf} 2> {log}
-        bcftools index -t -f {output.vcf} 2>> {log}
-        """
-
-# Post-mask statistics (total/PASS counts, callable fractions at the
-# GQ>=20 default and the GQ>=10 sensitivity threshold) plus the
-# missingness gate (qc.max_genotype_masked_fraction). A FAIL deletes the
-# report (kept in the log) and blocks variant_stats / variant_summary.
-rule callable_stats:
-    input:
-        split=f"{VARIANT_DIR}/{{sample}}.split.vcf.gz",
-        masked=f"{VARIANT_DIR}/{{sample}}.filtered.vcf.gz",
-        script=f"{SCRIPTS_DIR}/callable_stats.py"
-    output:
-        tsv=f"{VARIANT_DIR}/{{sample}}.callable_stats.tsv",
-        gate=f"{QC_DIR}/gates/{{sample}}.geno_gate.tsv"
-    params:
-        gates=lambda wildcards: json.dumps(QC_GATES)
-    log: f"{LOGS_DIR}/callable_stats/{{sample}}.log"
-    conda: "../config/environment.yaml"
-    shell:
-        """
-        mkdir -p {VARIANT_DIR} {QC_DIR}/gates {LOGS_DIR}/callable_stats
-        python {SCRIPTS_DIR}/callable_stats.py \
-            --sample {wildcards.sample} \
-            --split {input.split} \
-            --masked {input.masked} \
-            --gates '{params.gates}' \
-            --out {output.tsv} \
-            --gate-out {output.gate} \
-            2> {log} || {{ cat {log} >&2; exit 1; }}
-        """
-
 rule variant_stats:
-    input:
-        vcf=f"{VARIANT_DIR}/{{sample}}.filtered.vcf.gz",
-        gate=f"{QC_DIR}/gates/{{sample}}.geno_gate.tsv"
+    input: vcf=f"{VARIANT_DIR}/{{sample}}.filtered.vcf.gz"
     output: f"{VARIANT_DIR}/{{sample}}.variant_stats.txt"
     threads: 2
     log: f"{LOGS_DIR}/variant_stats/{{sample}}.log"
@@ -926,19 +816,13 @@ rule variant_stats:
         bcftools stats -f PASS,. {input.vcf} > {output} 2> {log}
         """
 
-# Long-format metric table per sample: bcftools stats SN rows (site counts
-# from the PASS-filtered stats file) plus callable_stats rows (records_total
-# / records_PASS unfiltered, masked_fraction, callable fractions per
-# threshold). GQ>=20 rows are the pipeline default, GQ>=10 the sensitivity.
 rule variant_summary:
-    input:
-        stats=expand(f"{VARIANT_DIR}/{{sample}}.variant_stats.txt", sample=INDIVIDUAL_NAMES),
-        callable=expand(f"{VARIANT_DIR}/{{sample}}.callable_stats.tsv", sample=INDIVIDUAL_NAMES),
+    input: expand(f"{VARIANT_DIR}/{{sample}}.variant_stats.txt", sample=INDIVIDUAL_NAMES)
     output: f"{VARIANT_DIR}/variant_summary.tsv"
     log: f"{LOGS_DIR}/variant_summary.log"
     run:
         summary_rows = []
-        for f in input.stats:
+        for f in input:
             sample = Path(f).stem.replace(".variant_stats", "")
             with open(f) as fh:
                 for line in fh:
@@ -946,12 +830,6 @@ rule variant_summary:
                         parts = line.strip().split("\t")
                         if len(parts) >= 4:
                             summary_rows.append({"sample": sample, "metric": parts[2], "value": parts[3]})
-        for f in input.callable:
-            with open(f) as fh:
-                next(fh, None)  # header
-                for line in fh:
-                    sample, metric, value = line.rstrip("\n").split("\t")
-                    summary_rows.append({"sample": sample, "metric": metric, "value": value})
         pd.DataFrame(summary_rows).to_csv(output[0], sep="\t", index=False)
 
 rule alignment_summary:

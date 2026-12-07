@@ -1,13 +1,5 @@
 # Validation — 2-sample real-data run (2026-10-15)
 
-> **Note (2026-11):** the genotype filter used in this run
-> (`DP<10 || GQ<20 || VAF<0.2`, evaluated on the cohort VCF) has since been
-> replaced by a fixed **post-split** mask — `DP<4 || GQ<20 || het-only AB≥0.2`
-> applied per sample after `bcftools split` (the cohort-level VAF expression
-> read sample 0's AD for every sample). The numbers below remain exactly what
-> this run produced. Current behaviour and a low-coverage WGS validation are
-> in [lowcov_validation.md](lowcov_validation.md).
-
 This document is an **end-to-end pipeline test on real public data**: raw
 FASTQs → fastp → Parabricks DeepVariant → GLnexus → per-caller filtering →
 stats/MultiQC, plus a targeted positive control at the kdr loci. The pooled,
@@ -272,8 +264,7 @@ QC gates caught both before any compute was wasted downstream.
 ## Completed callsets (single-sample cohorts)
 
 Per-sample GLnexus joints were used because the 2-sample WGS joint exceeds
-this machine's memory (see Findings); the exome 2-sample joint is validated
-in the section above.
+this machine's memory (see Findings).
 
 | Metric | SRR28538463 (11.3×) | SRR28244640 (5.2×) |
 |---|---|---|
@@ -310,8 +301,7 @@ Read-level counts (mpileup incl. the MAPQ-0 audit):
 2. **2-sample WGS GLnexus jointing needs >28 GB RAM** (peaked at 27.1 GB
    before the OOM kill on a 28 GB WSL cap; single-sample peaks ~26.8 GB and
    fits). On this hardware, joint WGS cohorts must be run per-sample or on a
-   machine with ≥48 GB. The DeepVariant filter-tag preflight and per-sample
-   joints validated normally.
+   machine with ≥48 GB.
 3. **ENA metadata overstates effective depth**: base_count-derived depth
    (13.2×) vs observed mean depth (5.2×) diverge after duplicates, trimming
    and unmapped reads — the QC gates are the reliable arbiter.
