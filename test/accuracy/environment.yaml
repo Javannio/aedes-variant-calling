@@ -1,0 +1,10 @@
+# Accuracy-suite harness env (simulate + score). Pipeline tools (bwa, gatk,
+# samtools, bcftools, snakemake) come from the pipeline environment; run the
+# suite with PATH=<pipeline env>/bin:<this env>/bin.
+name: accuracy-harness
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - art          # art_illumina read simulator
+  - rtg-tools    # rtg vcfeval scoring

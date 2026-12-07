@@ -1,0 +1,440 @@
+# Accuracy suite: simulated truth -> REAL pipeline -> scored against claims.
+# Pre-declared claims: test/accuracy/README.md (fixed before any run).
+#
+#   snakemake -s test/accuracy/Snakefile --cores 12 --config mode=smoke   # tiny cell
+#   snakemake -s test/accuracy/Snakefile --cores 12                       # full grid
+#   snakemake -s test/accuracy/Snakefile --cores 12 --config mode=pool    # pool layer
+#
+# Every cell runs the production pipeline (workflow/Snakefile) in its own
+# workdir via a nested snakemake call: fastp -> fq2bam -> DeepVariant ->
+# GLnexus -> filtering -> reports. Nothing is re-implemented here.
+
+import os
+
+SUITE = os.path.abspath(workflow.basedir)                       # test/accuracy
+REPO = os.path.dirname(os.path.dirname(SUITE))                  # repo root
+REF = config.get("reference",
+                 "/home/romar/ref/GCF_002204515.2_AaegL5.0_genomic.fna")
+PIPE_ENV = config.get("pipeline_env",
+                      "/home/romar/miniforge3/envs/aedes-variant-calling/bin")
+OUT = config.get("outdir", os.path.join(SUITE, "runs"))
+MODE = config.get("mode", "grid")
+
+DEPTHS = config.get("depths", [2, 4, 5, 10, 20, 30])
+LIBS = {"normal": dict(readlen=150, insert=350, isd=50),   # 150: ART HS25 profile cap (real data 151)
+        "short": dict(readlen=60, insert=61, isd=10)}     # ART needs read<insert; overlap mechanics of the real 95/61 case preserved
+CLIP_MODES = config.get("clip_modes", ["off", "on"])   # "on" used for short only
+
+REGIONS = {
+    "tune": dict(chrom="NC_035109.1", start=30_000_000, end=60_000_000,
+                 dup=40_000_000, seeds=[100, 101, 102]),
+    "test": dict(chrom="NC_035108.1", start=20_000_000, end=50_000_000,
+                 dup=25_000_000, seeds=[200, 201, 202, 203, 204]),
+}
+POOL = dict(chrom="NC_035109.1", start=315_900_000, end=316_500_000,
+            paralog="NW_018735214.1", paralog_len=40_000,   # full scaffold: the 0-mismatch
+            # revcomp window sits at NW_018735214.1:29273-29472, beyond 20kb
+            codons=[("V410L", 316080722, "C", "A"),
+                    ("V1016I", 315983763, "C", "T"),
+                    ("F1534C", 315939224, "A", "C")],
+            afs=[0.0, 0.05, 0.10, 0.25, 0.50, 0.90],
+            depths=[20, 40, 70, 100],
+            seeds=[300, 301, 302])
+
+if MODE == "smoke":
+    REGIONS = {"tune": dict(chrom="NC_035109.1", start=30_000_000, end=32_000_000,
+                            dup=30_500_000, seeds=[100])}
+    DEPTHS = [10]
+    CLIP_MODES = ["off"]
+    POOL["afs"] = [0.25]
+    POOL["depths"] = [40]
+    POOL["seeds"] = [300]
+
+
+def diploid_cells():
+    cells = []
+    for rname, r in REGIONS.items():
+        for d in DEPTHS:
+            for lib in LIBS:
+                for clip in (CLIP_MODES if lib == "short" else ["off"]):
+                    for seed in r["seeds"]:
+                        cells.append((rname, "dip", d, lib, clip, seed))
+            for lib in LIBS:
+                for seed in r["seeds"][:2]:
+                    cells.append((rname, "null", d, lib, "off", seed + 900))
+    return cells
+
+
+def pool_cells():
+    return [(af, d, s) for af in POOL["afs"] for d in POOL["depths"]
+            for s in POOL["seeds"]]
+
+
+def cell_path(region, kind, depth, lib, clip, seed):
+    return os.path.join(OUT, region, f"{kind}_{depth}x_{lib}_clip{clip}_s{seed}")
+
+
+D_CELLS = diploid_cells()
+P_CELLS = pool_cells() if MODE in ("grid", "pool", "smoke") else []
+
+rule all:
+    input:
+        [os.path.join(OUT, "summary", "grid.tsv")] if D_CELLS else [],
+        [os.path.join(OUT, "summary", "pools.tsv")] if P_CELLS else [],
+
+
+# ------------------------------------------------------------- region prep
+rule prep_region:
+    input:
+        ref=REF
+    output:
+        fa=os.path.join(OUT, "{region}", "prep", "region.fa"),
+        hap1=os.path.join(OUT, "{region}", "prep", "hap1_region.fa"),
+        hap2=os.path.join(OUT, "{region}", "prep", "hap2_region.fa"),
+        refr=os.path.join(OUT, "{region}", "prep", "ref_region.fa"),
+        par=os.path.join(OUT, "{region}", "prep", "paralog.fa"),
+        truth=os.path.join(OUT, "{region}", "prep", "truth.vcf.gz"),
+        ubed=os.path.join(OUT, "{region}", "prep", "unique.bed"),
+        rbed=os.path.join(OUT, "{region}", "prep", "repeat.bed"),
+        fai=os.path.join(OUT, "{region}", "prep", "region.fa.fai"),
+        dictf=os.path.join(OUT, "{region}", "prep", "region.dict"),
+        bwt=os.path.join(OUT, "{region}", "prep", "region.fa.bwt"),
+        sdf=os.path.join(OUT, "{region}", "prep", "sdf", "done"),
+    log:
+        os.path.join(OUT, "{region}", "prep", "prep.log")
+    params:
+        chrom=lambda wc: REGIONS[wc.region]["chrom"],
+        start=lambda wc: REGIONS[wc.region]["start"],
+        end=lambda wc: REGIONS[wc.region]["end"],
+        dup=lambda wc: REGIONS[wc.region]["dup"] - REGIONS[wc.region]["start"] + 1,
+        seed=lambda wc: 777,
+        dstdir=lambda wc: os.path.join(OUT, wc.region, "prep")
+    threads: 2
+    shell:
+        r"""
+        mkdir -p {params.dstdir}
+        python {SUITE}/scripts/plant_region.py \
+            --ref {input.ref} --chrom {params.chrom} \
+            --start {params.start} --end {params.end} \
+            --dup-start {params.dup} --seed {params.seed} \
+            --n-snps 6000 --n-indels 600 \
+            --outdir {params.dstdir} 2>> {log}
+        bwa index {params.dstdir}/region.fa 2>> {log}
+        samtools faidx {params.dstdir}/region.fa 2>> {log}
+        rm -f {params.dstdir}/region.dict {params.dstdir}/truth.vcf.gz*
+        gatk CreateSequenceDictionary -R {params.dstdir}/region.fa 2>> {log}
+        bgzip -f {params.dstdir}/truth.vcf && tabix -f -p vcf {params.dstdir}/truth.vcf.gz
+        rm -rf {params.dstdir}/sdf
+        rtg format -o {params.dstdir}/sdf {params.dstdir}/region.fa 2>> {log}
+        """
+
+# ------------------------------------------------------- diploid/null sims
+rule sim_reads:
+    input:
+        hap1=lambda wc: os.path.join(OUT, wc.region, "prep", "hap1_region.fa"),
+        hap2=lambda wc: os.path.join(OUT, wc.region, "prep", "hap2_region.fa"),
+        refr=lambda wc: os.path.join(OUT, wc.region, "prep", "ref_region.fa"),
+        par=lambda wc: os.path.join(OUT, wc.region, "prep", "paralog.fa"),
+    output:
+        r1=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                        "raw_R1.fastq.gz"),
+        r2=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                        "raw_R2.fastq.gz"),
+    params:
+        cell=lambda wc: cell_path(wc.region, wc.kind, wc.depth, wc.lib, wc.clip, wc.seed),
+        readlen=lambda wc: LIBS[wc.lib]["readlen"],
+        ins=lambda wc: LIBS[wc.lib]["insert"],
+        isd=lambda wc: LIBS[wc.lib]["isd"],
+        fold=lambda wc: float(wc.depth) / 2.0,
+    wildcard_constraints:
+        kind="dip|null"
+    threads: 4
+    log:
+        os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                     "sim.log")
+    shell:
+        r"""
+        C={params.cell}; mkdir -p $C
+        ARTSEED={wildcards.seed}
+        art_illumina -ss HS25 -p -l {params.readlen} -f {params.fold} \
+            -m {params.ins} -s {params.isd} -rs $((ARTSEED * 10 + 1)) \
+            -i $( [ {wildcards.kind} = dip ] && echo {input.hap1} || echo {input.refr} ) \
+            -o $C/a_ 2>> {log}
+        art_illumina -ss HS25 -p -l {params.readlen} -f {params.fold} \
+            -m {params.ins} -s {params.isd} -rs $((ARTSEED * 10 + 2)) \
+            -i $( [ {wildcards.kind} = dip ] && echo {input.hap2} || echo {input.refr} ) \
+            -o $C/b_ 2>> {log}
+        art_illumina -ss HS25 -p -l {params.readlen} -f {wildcards.depth} \
+            -m {params.ins} -s {params.isd} -rs $((ARTSEED * 10 + 3)) \
+            -i {input.par} -o $C/p_ 2>> {log}
+        if [ {wildcards.clip} = on ]; then
+            cat $C/a_1.fq $C/b_1.fq $C/p_1.fq > $C/pre1.fq
+            cat $C/a_2.fq $C/b_2.fq $C/p_2.fq > $C/pre2.fq
+            python3 {SUITE}/scripts/trim_overlap.py \
+                --r1 $C/pre1.fq --r2 $C/pre2.fq \
+                --out1 $C/pre1.cl.fq.gz --out2 $C/pre2.cl.fq.gz 2>> {log}
+            cp $C/pre1.cl.fq.gz {output.r1}
+            cp $C/pre2.cl.fq.gz {output.r2}
+        else
+            gzip -c $C/a_1.fq $C/b_1.fq $C/p_1.fq > {output.r1}
+            gzip -c $C/a_2.fq $C/b_2.fq $C/p_2.fq > {output.r2}
+        fi
+        rm -f $C/a_*.fq $C/b_*.fq $C/p_*.fq $C/pre*.fq
+        """
+
+# ------------------------------------------------------- run real pipeline
+rule run_pipeline:
+    input:
+        r1=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                        "raw_R1.fastq.gz"),
+        r2=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                        "raw_R2.fastq.gz"),
+        fa=lambda wc: os.path.join(OUT, wc.region, "prep", "region.fa"),
+        truth=lambda wc: os.path.join(OUT, wc.region, "prep", "truth.vcf.gz"),
+    output:
+        vcf=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                         "variants", "cohort.filtered.vcf.gz"),
+    params:
+        cell=lambda wc: cell_path(wc.region, wc.kind, wc.depth, wc.lib, wc.clip, wc.seed),
+        prep=lambda wc: os.path.join(OUT, wc.region, "prep"),
+        seed=lambda wc: wc.seed,
+    wildcard_constraints:
+        kind="dip|null"
+    threads: 12
+    log:
+        os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                     "pipeline_launch.log")
+    shell:
+        r"""
+        C={params.cell}; mkdir -p $C/config
+        cp {REPO}/config/config.yaml $C/config/config.yaml
+        cat > $C/config/config.local.yaml <<YML
+reference:
+  fasta: {params.prep}/region.fa
+  index_prefix: {params.prep}/region.fa
+  known_variants: ""
+  exclude_bed: ""
+samples:
+  sheet: config/samples.tsv
+  fastq_dir: ""
+tools:
+  threads: 12
+  java_mem: "4g"
+  parabricks:
+    enabled: true
+    image: "nvcr.io/nvidia/clara/clara-parabricks:4.3.1-1"
+    mode: "deepvariant"
+    use_existing_bam: false
+qc:
+  enabled: false
+YML
+        printf 'sample\ttype\tploidy\tpool_size\treference\tgroup\tfastq_r1\tfastq_r2\n' > $C/config/samples.tsv
+        printf 'cell_s{params.seed}\tindividual_wgs\t2\t\t\t\t{input.r1}\t{input.r2}\n' >> $C/config/samples.tsv
+        export PATH={PIPE_ENV}:$PATH
+        snakemake -s {REPO}/workflow/Snakefile --directory $C --cores 12 \
+            > $C/pipeline.log 2>&1
+        """
+
+# ------------------------------------------------------------- scoring
+rule score_cell:
+    input:
+        vcf=rules.run_pipeline.output.vcf,
+        truth=lambda wc: os.path.join(OUT, wc.region, "prep", "truth.vcf.gz"),
+        sdf=lambda wc: os.path.join(OUT, wc.region, "prep", "sdf", "done"),
+        ubed=lambda wc: os.path.join(OUT, wc.region, "prep", "unique.bed"),
+        rbed=lambda wc: os.path.join(OUT, wc.region, "prep", "repeat.bed"),
+    output:
+        json=os.path.join(OUT, "summary", "cells",
+                          "{region}__{kind}__{depth}__{lib}__{clip}__{seed}.json"),
+    wildcard_constraints:
+        kind="dip|null"
+    threads: 2
+    params:
+        cell=lambda wc: cell_path(wc.region, wc.kind, wc.depth, wc.lib, wc.clip, wc.seed),
+        sdfdir=lambda wc: os.path.join(OUT, wc.region, "prep", "sdf"),
+    log:
+        os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                     "score.log")
+    shell:
+        r"""
+        mkdir -p {OUT}/summary/cells
+        python {SUITE}/scripts/score_cell.py \
+            --calls {input.vcf} --truth {input.truth} --sdf {params.sdfdir} \
+            --unique-bed {input.ubed} --repeat-bed {input.rbed} \
+            --region {wildcards.region} --kind {wildcards.kind} \
+            --depth {wildcards.depth} --lib {wildcards.lib} \
+            --clip {wildcards.clip} --seed {wildcards.seed} \
+            --out {output.json} 2>> {log}
+        """
+
+rule summarize_grid:
+    input:
+        cells=expand(os.path.join(OUT, "summary", "cells",
+                    "{r}__{k}__{d}__{l}__{c}__{s}.json"),
+                    zip, r=[c[0] for c in D_CELLS], k=[c[1] for c in D_CELLS],
+                    d=[c[2] for c in D_CELLS], l=[c[3] for c in D_CELLS],
+                    c=[c[4] for c in D_CELLS], s=[c[5] for c in D_CELLS])
+    output:
+        os.path.join(OUT, "summary", "grid.tsv")
+    log:
+        os.path.join(OUT, "summary", "summarize_grid.log")
+    shell:
+        "python {SUITE}/scripts/summarize_grid.py --runs {OUT} > {output} 2>> {log}"
+
+# =========================== pool layer (claims P1-P3) =====================
+# Simulated pools: known AF at the three kdr codons on the real VGSC segment,
+# reads from the real NW_018735214.1 paralog mixed in at equal depth.
+# Cells run the REAL pipeline pool_seq branch + targeted-sites report.
+
+rule prep_pool:
+    input:
+        ref=REF
+    output:
+        fa=os.path.join(OUT, "poolprep", "region.fa"),
+        refr=os.path.join(OUT, "poolprep", "ref_region.fa"),
+        alt=os.path.join(OUT, "poolprep", "althap_region.fa"),
+        par=os.path.join(OUT, "poolprep", "paralog.fa"),
+        targets=os.path.join(OUT, "poolprep", "pool_targets.yaml"),
+        codons=os.path.join(OUT, "poolprep", "codons.tsv"),
+        fai=os.path.join(OUT, "poolprep", "region.fa.fai"),
+        dictf=os.path.join(OUT, "poolprep", "region.dict"),
+        bwt=os.path.join(OUT, "poolprep", "region.fa.bwt"),
+    log:
+        os.path.join(OUT, "poolprep", "prep.log")
+    params:
+        codons=lambda wc: ",".join(f"{n}:{p}:{r}:{a}"
+                                   for n, p, r, a in POOL["codons"]),
+        chrom=POOL["chrom"], start=POOL["start"], end=POOL["end"],
+        paralog=POOL["paralog"], plen=POOL["paralog_len"]
+    threads: 2
+    shell:
+        r"""
+        mkdir -p {OUT}/poolprep
+        python {SUITE}/scripts/plant_pool_region.py \
+            --ref {input.ref} --chrom {params.chrom} \
+            --start {params.start} --end {params.end} \
+            --paralog {params.paralog} --paralog-len {params.plen} \
+            --codons '{params.codons}' --outdir {OUT}/poolprep 2>> {log}
+        bwa index {OUT}/poolprep/region.fa 2>> {log}
+        rm -f {OUT}/poolprep/region.dict {OUT}/poolprep/region.fa.fai
+        samtools faidx {OUT}/poolprep/region.fa 2>> {log}
+        gatk CreateSequenceDictionary -R {OUT}/poolprep/region.fa 2>> {log}
+        """
+
+rule sim_pool:
+    input:
+        fa=rules.prep_pool.output.fa,
+        refr=os.path.join(OUT, "poolprep", "ref_region.fa"),
+        alt=os.path.join(OUT, "poolprep", "althap_region.fa"),
+        par=os.path.join(OUT, "poolprep", "paralog.fa"),
+    output:
+        r1=os.path.join(OUT, "pool", "af{af}_d{depth}_s{seed}", "raw_R1.fastq.gz"),
+        r2=os.path.join(OUT, "pool", "af{af}_d{depth}_s{seed}", "raw_R2.fastq.gz"),
+    params:
+        cell=lambda wc: os.path.join(OUT, "pool",
+                                     f"af{wc.af}_d{wc.depth}_s{wc.seed}"),
+        fold_ref=lambda wc: float(wc.depth) * (1 - float(wc.af)),
+        fold_alt=lambda wc: float(wc.depth) * float(wc.af),
+    wildcard_constraints:
+        af=r"[0-9.]+", depth=r"\d+", seed=r"\d+"
+    threads: 4
+    log:
+        os.path.join(OUT, "pool", "af{af}_d{depth}_s{seed}", "sim.log")
+    shell:
+        r"""
+        C={params.cell}; mkdir -p $C
+        readlen=150; ins=350; isd=50
+        ARTSEED={wildcards.seed}
+        art_illumina -ss HS25 -p -l $readlen \
+            -f {params.fold_ref} -m $ins -s $isd \
+            -rs $((ARTSEED*10+1)) -i {input.refr} -o $C/ref_ 2>> {log}
+        art_illumina -ss HS25 -p -l $readlen \
+            -f {params.fold_alt} -m $ins -s $isd \
+            -rs $((ARTSEED*10+2)) -i {input.alt} -o $C/alt_ 2>> {log}
+        art_illumina -ss HS25 -p -l $readlen -f {wildcards.depth} -m $ins -s $isd \
+            -rs $((ARTSEED*10+3)) -i {input.par} -o $C/par_ 2>> {log}
+        gzip -c $C/ref_1.fq $C/alt_1.fq $C/par_1.fq > {output.r1}
+        gzip -c $C/ref_2.fq $C/alt_2.fq $C/par_2.fq > {output.r2}
+        rm -f $C/ref_*.fq $C/alt_*.fq $C/par_*.fq
+        """
+
+rule run_pool:
+    input:
+        r1=rules.sim_pool.output.r1,
+        r2=rules.sim_pool.output.r2,
+        targets=rules.prep_pool.output.targets,
+    output:
+        report=os.path.join(OUT, "pool", "af{af}_d{depth}_s{seed}",
+                            "variants", "targets_report.tsv"),
+    params:
+        cell=lambda wc: os.path.join(OUT, "pool",
+                                    f"af{wc.af}_d{wc.depth}_s{wc.seed}"),
+        seed=lambda wc: wc.seed,
+    wildcard_constraints:
+        af=r"[0-9.]+", depth=r"\d+", seed=r"\d+"
+    threads: 12
+    log:
+        os.path.join(OUT, "pool", "af{af}_d{depth}_s{seed}", "pipeline_launch.log")
+    shell:
+        r"""
+        C={params.cell}; mkdir -p $C/config
+        cp {REPO}/config/config.yaml $C/config/config.yaml
+        cat > $C/config/config.local.yaml <<YML
+reference:
+  fasta: {OUT}/poolprep/region.fa
+  index_prefix: {OUT}/poolprep/region.fa
+  known_variants: ""
+  exclude_bed: ""
+samples:
+  sheet: config/samples.tsv
+  fastq_dir: ""
+tools:
+  threads: 12
+  java_mem: "4g"
+  parabricks:
+    enabled: true
+    image: "nvcr.io/nvidia/clara/clara-parabricks:4.3.1-1"
+    mode: "deepvariant"
+    use_existing_bam: false
+qc:
+  enabled: false
+YML
+        cat {input.targets} >> $C/config/config.local.yaml
+        printf 'sample\ttype\tploidy\tpool_size\treference\tgroup\tfastq_r1\tfastq_r2\n' > $C/config/samples.tsv
+        printf 'pool_s{params.seed}\tpool_seq\t\t25\t\tpool\t{input.r1}\t{input.r2}\n' >> $C/config/samples.tsv
+        export PATH={PIPE_ENV}:$PATH
+        snakemake -s {REPO}/workflow/Snakefile --directory $C --cores 12 \
+            > $C/pipeline.log 2>&1
+        """
+
+rule score_pool:
+    input:
+        report=rules.run_pool.output.report,
+        codons=os.path.join(OUT, "poolprep", "codons.tsv"),
+    output:
+        json=os.path.join(OUT, "summary", "pools",
+                         "af{af}__d{depth}__s{seed}.json"),
+    wildcard_constraints:
+        af=r"[0-9.]+", depth=r"\d+", seed=r"\d+"
+    log:
+        os.path.join(OUT, "pool", "af{af}_d{depth}_s{seed}", "score.log")
+    shell:
+        r"""
+        mkdir -p {OUT}/summary/pools
+        python {SUITE}/scripts/score_pool.py \
+            --report {input.report} --codons {input.codons} \
+            --af {wildcards.af} --depth {wildcards.depth} \
+            --seed {wildcards.seed} --out {output.json} 2>> {log}
+        """
+
+rule summarize_pools:
+    input:
+        [os.path.join(OUT, "summary", "pools",
+                      f"af{af}__d{d}__s{s}.json")
+         for af, d, s in P_CELLS]
+    output:
+        os.path.join(OUT, "summary", "pools.tsv")
+    log:
+        os.path.join(OUT, "summary", "summarize_pools.log")
+    shell:
+        "python {SUITE}/scripts/summarize_grid.py --pools --runs {OUT} > {output} 2>> {log}"
