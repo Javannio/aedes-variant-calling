@@ -1,5 +1,13 @@
 # Validation — 2-sample real-data run (2026-10-15)
 
+> **Note (2026-11):** the genotype filter used in this run
+> (`DP<10 || GQ<20 || VAF<0.2`, evaluated on the cohort VCF) has since been
+> replaced by a fixed **post-split** mask — `DP<4 || GQ<20 || het-only AB≥0.2`
+> applied per sample after `bcftools split` (the cohort-level VAF expression
+> read sample 0's AD for every sample). The numbers below remain exactly what
+> this run produced. Current behaviour and a low-coverage WGS validation are
+> in [lowcov_validation.md](lowcov_validation.md).
+
 This document is an **end-to-end pipeline test on real public data**: raw
 FASTQs → fastp → Parabricks DeepVariant → GLnexus → per-caller filtering →
 stats/MultiQC, plus a targeted positive control at the kdr loci. The pooled,
@@ -241,3 +249,84 @@ done
   a site other samples support).
 - The pre-GLnexus run from 2026-10-14 is documented separately in
   `docs/run_results.md`.
+
+# Validation — random public WGS run (2026-12-06/07)
+
+An end-to-end machinery test on **randomly drawn public SRA data** (not
+curated): paired-end Illumina *Ae. aegypti* runs labeled `library_strategy=WGS`
+were drawn from ENA with logged seeds, and run through the full GPU path
+(fastp → Parabricks fq2bam → DeepVariant → GLnexus → filtering → reports) at
+v0.1.3.
+
+## Random draw and gate outcomes
+
+| Run | Study | ENA claim | Gate verdict |
+|---|---|---|---|
+| SRR20981899 (seed 743421) | PRJNA867516 "CA5" | 13.8× WGS | **REFUSED** — dup 0.538, depth 4.7×, breadth 0.061: **capture-mislabeled** (~78× on 6% of genome) |
+| SRR28538463 (seed 743421) | PRJNA1090933, Key West FL 2020 | 15.0× WGS | **PASSED** default gates |
+| SRR28244640 (replacement, seed 919781) | PRJNA1081855 | 13.2× WGS | genuine WGS, but **5.2× observed**; passed under a documented low-coverage overlay (depth ≥ 5, breadth ≥ 0.70) |
+
+Two of three random draws had metadata that did not survive alignment — the
+QC gates caught both before any compute was wasted downstream.
+
+## Completed callsets (single-sample cohorts)
+
+Per-sample GLnexus joints were used because the 2-sample WGS joint exceeds
+this machine's memory (see Findings); the exome 2-sample joint is validated
+in the section above.
+
+| Metric | SRR28538463 (11.3×) | SRR28244640 (5.2×) |
+|---|---|---|
+| QC gates | all PASS (mapping 0.987, dup 0.161, breadth 0.887) | PASS under low-coverage overlay (dup 0.068, breadth 0.710) |
+| Raw cohort records | 12,311,675 | 4,921,378 |
+| PASS sites | 5,747,210 (5,205,214 SNPs, 541,996 indels) | 708,830 (674,135 SNPs, 34,695 indels) |
+| **Ti/Tv (PASS)** | **1.32** | **1.73** |
+
+## kdr targeted-sites audit on the random samples
+
+Read-level counts (mpileup incl. the MAPQ-0 audit):
+
+| Sample | Site | Depth | Ref/Alt | AF | mapq0 | Status |
+|---|---|---|---|---|---|---|
+| SRR28538463 | V410L | 12 | 8/4 | 0.33 | 0.0 | OK |
+| SRR28538463 | V1016I | 4 | 1/3 | 0.75 | 0.0 | OK |
+| SRR28538463 | F1534C | 5 | 0/5 | 1.00 | **1.0** | MAPQ0_ONLY |
+| SRR28244640 | V410L | 4 | 4/0 | 0.00 | 0.0 | OK |
+| SRR28244640 | V1016I | 14 | 14/0 | 0.00 | 0.0 | OK |
+| SRR28244640 | F1534C | 8 | 8/0 | 0.00 | **1.0** | MAPQ0_ONLY |
+
+- The Key West 2020 mosquito carries V1016I (and likely V410L at 4/12 reads);
+  the PRJNA1081855 sample is reference at both callable codons.
+- **F1534C shows `mapq0_fraction=1.0` in both samples** — the
+  NW_018735214.1 paralog masking reproduces on four unrelated libraries
+  (two exome pools + two random WGS), confirming the "not callable" framing.
+
+## Findings (all fixed or documented)
+
+1. **Parabricks docker outputs were owned by root**, breaking snakemake's
+   post-job output touch on ext4 (the first validation ran on Windows
+   drvfs, which masks ownership). Fixed: all GPU rules now run the container
+   with `--user $(id -u):$(id -g)` so outputs belong to the invoking user.
+2. **2-sample WGS GLnexus jointing needs >28 GB RAM** (peaked at 27.1 GB
+   before the OOM kill on a 28 GB WSL cap; single-sample peaks ~26.8 GB and
+   fits). On this hardware, joint WGS cohorts must be run per-sample or on a
+   machine with ≥48 GB. The DeepVariant filter-tag preflight and per-sample
+   joints validated normally.
+3. **ENA metadata overstates effective depth**: base_count-derived depth
+   (13.2×) vs observed mean depth (5.2×) diverge after duplicates, trimming
+   and unmapped reads — the QC gates are the reliable arbiter.
+4. Filter set used: DeepVariant/GLnexus expressions; the **tag preflight**
+   passed on both joints (no silently-skipped annotations).
+
+## Reproducing
+
+```bash
+# draw: ENA portal query (library_strategy=WGS, paired Illumina), random picks logged
+# downloads: AWS sra-pub-run-odp .sra objects, fasterq-dump --split-3 conversion
+# read-count verification: SRR20981899 58,842,136 pairs (exact); SRR28244640 62,459,854 _1==_2
+snakemake --cores 12                       # SRR28538463, default gates
+snakemake --cores 12 --configfile config/validation_qc.yaml   # SRR28244640 overlay
+# metrics:
+bcftools stats -f PASS variants/cohort.filtered.vcf.gz | grep '^TSTV'
+cat variants/targets_report_combined.tsv
+```

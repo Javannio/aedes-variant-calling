@@ -12,7 +12,7 @@ A portable, reproducible Snakemake workflow for germline variant calling in *Aed
 - **Flexible**: Accepts FASTQ files directly or downloads from SRA
 - **Standard QC**: fastp trimming (both modes), read-group-tagged alignment, duplicate marking, MultiQC; per-sample QC gates block low-quality samples before variant calling
 - **Pool-seq support**: `pool_seq` samples skip diploid genotyping and get read-level allele counts instead, plus a targeted-sites report (kdr V410L/V1016I/F1534C) that reports ambiguous sites even when callers emit reference-only
-- **Best-practice hard filtering**: SNP/indel split with type-specific thresholds; per-genotype DP/GQ masking; optional repeat-exclusion BED
+- **Best-practice hard filtering**: SNP/indel split with type-specific soft filters (failing sites tagged `SNP_HARDFAIL`/`INDEL_HARDFAIL`, PASS tracked in the summary); fixed per-sample genotype mask applied **after** the split (DP≥4, GQ≥20, het-only AB≥0.2); optional repeat-exclusion BED
 - **Comprehensive reporting**: Per-sample and cohort-level QC, variant statistics, MultiQC dashboard
 
 ## Pipeline Overview
@@ -56,14 +56,23 @@ type router ──┬─ individual_wgs: variant calling ──► per-sample GV
     │                   always visible there even when callers say reference)
     ▼
 bcftools hard filtering ──► Filtered cohort VCF   (individual_wgs only)
-    │   - SNPs and indels filtered separately
-    │   - low-DP/low-GQ genotypes masked to ./. (not site-removed)
+    │   - SNPs and indels filtered separately (site-level only; failing
+    │     sites keep a SNP_HARDFAIL/INDEL_HARDFAIL tag — records_PASS
+    │     vs records_total in the summary reports the PASS share)
     │   - optional: regions in exclude_bed (e.g. RepeatMasker) skipped
     ▼
-bcftools split ──► Per-sample filtered VCFs
+bcftools split ──► Per-sample split VCFs (pre-mask)
     │
     ▼
-bcftools stats + MultiQC ──► Summary reports
+per-sample genotype mask ──► *.filtered.vcf.gz
+    │   - DP≥4, GQ≥20 and het-only AB≥0.2 applied AFTER the split
+    │     (a cohort-level AD expression would evaluate sample 0 for
+    │     every sample — that old bug blanked 99.9% of genotypes)
+    │   - missingness gate: masked fraction ≤ qc.max_genotype_masked_fraction
+    ▼
+callable stats + bcftools stats + MultiQC ──► Summary reports
+        variants/variant_summary.tsv carries records_total / records_PASS,
+        masked_fraction and callable GQ≥10 / GQ≥20 fractions per sample
 ```
 
 ### Why two genotyping paths?
@@ -225,6 +234,7 @@ aggregated in `qc/gates/summary.tsv`):
 | `max_duplicate_rate` | duplicates / total reads | flagstat | `<=` (default 0.50) |
 | `min_coverage_depth` | genome-wide mean depth | samtools coverage | `>=` (default 10) |
 | `min_genome_fraction_covered` | covered bases / reference length | samtools coverage | `>=` (default 0.80) |
+| `insert_peak_vs_readlen` | fastp insert peak / trimmed read length | fastp JSON | `>=` 1.0 (**WARN only**, never blocks) |
 
 A failing gate stops the pipeline with the offending metric and threshold
 printed (the report TSV is kept only when all gates pass; the full report is
@@ -232,6 +242,20 @@ in the rule's log). Fractions are 0–1 and depth/breadth are **genome-wide**
 — for exome-capture or targeted data, lower `min_coverage_depth` and
 `min_genome_fraction_covered` accordingly. `qc.enabled: false` turns gates
 into report-only checks (written as `SKIP`, never fail the run).
+
+The insert-peak check is a **library-structure flag**, not a blocker: an
+insert peak shorter than a read means every pair fully overlaps (mates
+read into each other), which makes nominal depth double-count the same
+fragment bases — see the overlap-clipping experiment in
+[`docs/lowcov_validation.md`](docs/lowcov_validation.md). It reports `SKIP`
+when fastp found no insert peak (no overlapping pairs detected).
+
+After the genotype mask, a second gate per sample
+(`qc/gates/<sample>.geno_gate.tsv`, evaluated by `callable_stats`) enforces
+`qc.max_genotype_masked_fraction` (default 0.95): the fraction of called
+genotypes blanked by the mask must stay below the threshold — it catches
+near-total blanking (the old cohort-level bug masked 99.9%) while allowing
+the ~77–91% masking that DP≥4/GQ≥20 legitimately produces at ~4× coverage.
 
 CPU-mode performance knobs (both under `tools.gatk`): `hc_scatter` controls
 how many balanced whole-contig HaplotypeCaller chunks run in parallel (1 =
@@ -280,24 +304,45 @@ joint genotyping, a individual-only sheet never runs mpileup counting.
 
 ## Variant Filtering
 
-Hard filtering runs in `bcftools`, split by variant type, with **per-caller**
-defaults (selected automatically from `tools.bcftools.deepvariant` vs
-`tools.bcftools.gatk`):
+Site-level hard filtering runs in `bcftools` on the **cohort** VCF, split by
+variant type, with **per-caller** defaults (selected automatically from
+`tools.bcftools.deepvariant` vs `tools.bcftools.gatk`):
 
 | Type | DeepVariant (GPU) | GATK (CPU) |
 |------|-------------------|------------|
 | SNPs | `QUAL<30` | `QUAL<30 \|\| MQ<40 \|\| QD<2.0 \|\| FS>60.0 \|\| SOR>3.0 \|\| ReadPosRankSum<-8.0` |
 | Indels | `QUAL<30` | `QUAL<30 \|\| QD<2.0 \|\| FS>200.0 \|\| ReadPosRankSum<-20.0` |
-| Genotypes | `FMT/DP<10 \|\| FMT/GQ<20 \|\| VAF<0.2` → masked to `./.` | `FMT/DP<10 \|\| FMT/GQ<20` → masked to `./.` |
+
+Sites that fail are **soft-filtered** (`-s SNP_HARDFAIL` / `-s
+INDEL_HARDFAIL`) — records are tagged, not removed, and the summary reports
+`records_total` vs `records_PASS` so the PASS share stays visible.
+
+Genotype-level masking is a separate, **fixed** step shared by both callers
+(`tools.bcftools.*.genotype_filter` in `config.yaml`):
+
+```
+FMT/DP<4 || FMT/GQ<20 || (GT="het" && (FMT/AD[0:1]/(FMT/AD[0:0]+FMT/AD[0:1]))<0.2)
+```
+
+→ masked to `./.` when true. The mask runs in `mask_genotypes` **after
+`bcftools split`**, per sample: evaluating a cohort-level `FMT/AD`
+expression against the merged VCF reads sample 0's AD for every sample —
+that old bug blanked 99.9% of genotypes in the first validation run.
+Het-only allele balance (AB≥0.2) keeps balanced hets and does not penalise
+hom-ref/hom-alt calls. `filter_variants` and `mask_genotypes` both run the
+**tag preflight** (`workflow/scripts/check_filter_tags.py`) first: an
+expression referencing a tag the header lacks fails loudly with the caller
+hint instead of silently not filtering.
+
+After the mask, `callable_stats` writes `variants/<sample>.callable_stats.tsv`
+(total, called, masked, callable GQ≥10 / GQ≥20 counts and fractions) and
+enforces the missingness gate `qc.max_genotype_masked_fraction` (see QC
+gates). The split VCF (`*.split.vcf.gz`, pre-mask) is kept for auditing.
 
 GATK-only annotations (`QD`, `MQ`, `FS`, `SOR`, `ReadPosRankSum`) appear only
 in the GATK set because GenotypeGVCFs guarantees them; GLnexus output lacks
-them and missing tags make bcftools filter expressions silently pass — so the
-two callers keep separate expressions (see comments in `config.yaml`), and
-`filter_variants` runs a **tag preflight** first
-(`workflow/scripts/check_filter_tags.py`): if an expression references a
-tag the VCF header lacks, the rule fails with the missing tags and the
-caller hint instead of silently not filtering.
+them and missing tags make bcftools filter expressions silently pass — hence
+the preflight and the separate site expressions per caller.
 
 Multiallelic sites are **split before filtering** (`bcftools norm -m -any`
 against the reference), so every alternate allele is evaluated separately
@@ -356,18 +401,21 @@ element-rich regions.
 ├── variants/
 │   ├── *.g.vcf.gz             # Per-sample GVCFs (DeepVariant/HaplotypeCaller)
 │   ├── cohort.raw.vcf.gz      # Merged cohort VCF
-│   ├── cohort.filtered.vcf.gz # Hard-filtered cohort VCF
-│   ├── *.filtered.vcf.gz      # Per-sample filtered VCFs
+│   ├── cohort.filtered.vcf.gz # Hard-filtered cohort VCF (site-level, soft-filtered)
+│   ├── *.split.vcf.gz         # Per-sample split VCFs (pre-mask, kept for auditing)
+│   ├── *.filtered.vcf.gz      # Per-sample VCFs after the genotype mask
+│   ├── *.callable_stats.tsv   # Post-mask totals, masked fraction, callable GQ≥10/20
 │   ├── *.allele_counts.tsv.gz # Pool-seq candidate allele counts (pool_seq)
 │   ├── targets/               # Per-sample targeted-sites reports
 │   ├── targets_report.tsv     # Combined targeted-sites report (all samples)
 │   ├── *.variant_stats.txt    # bcftools stats per sample
-│   └── variant_summary.tsv    # Cohort variant summary
+│   └── variant_summary.tsv    # Cohort variant summary (records/PASS, masked, callable)
 ├── qc/
 │   ├── fastp/                 # fastp HTML/JSON reports (both modes)
 │   ├── flagstat/              # samtools flagstat
 │   ├── coverage/              # samtools coverage
 │   ├── gates/                 # QC gate PASS/FAIL reports + summary.tsv
+│   │   │                      #   (+ <sample>.geno_gate.tsv missingness gate)
 │   ├── multiqc_report.html    # Aggregated MultiQC report
 │   └── alignment_summary.tsv  # Alignment metrics table
 ├── trimmed/                   # Trimmed FASTQ (temp, cleaned by default)
@@ -395,7 +443,8 @@ tools:
   bcftools:
     snp_filter: "QUAL<30"
     indel_filter: "QUAL<30"
-    genotype_filter: "FMT/DP<10 || FMT/GQ<20"
+    # post-split genotype mask (shared by both callers)
+    genotype_filter: 'FMT/DP<4 || FMT/GQ<20 || (GT="het" && (FMT/AD[0:1]/(FMT/AD[0:0]+FMT/AD[0:1]))<0.2)'
 ```
 
 ### Resource Scaling
@@ -485,6 +534,33 @@ population-genetic results — see the caveats in
 the commands to reproduce them; the earlier pre-GLnexus run is in
 [`docs/run_results.md`](docs/run_results.md).
 
+A separate validation on two never-used public **whole-genome** runs at
+~4× (`SRR28244592`, `SRR17521326`) covers the new post-split genotype mask,
+missingness gate, callable-GQ metrics, the insert-peak WARN gate, and an
+overlap-clipping experiment quantifying how much the 61bp-insert library's
+fully-overlapping pairs inflate GQ — see
+[`docs/lowcov_validation.md`](docs/lowcov_validation.md).
+
+A third validation drew **random** ENA WGS runs (logged seeds) and let the
+QC gates judge them: 2 of 3 draws were refused (one capture-mislabeled
+despite its WGS tag, one 13.2×→5.2× shallow), and the two genuine samples
+completed the GPU path with **Ti/Tv 1.32 / 1.73** and the F1534C
+`MAPQ0_ONLY` audit reproducing on both — see `docs/validation.md`,
+"random public WGS run".
+
+## Roadmap
+
+- **Genotype-likelihood branch for <8× samples**: diploid hard calls lose
+  power below ~8× (GQ≥20 callable fractions collapse — measured in
+  [`docs/lowcov_validation.md`](docs/lowcov_validation.md)). Samples under
+  `qc.min_variant_calling_depth`-style thresholds should get an ANGSD /
+  `bcftools mpileup` genotype-likelihood workflow (GLs, site allele
+  frequencies, ANGSD-derived SFS/F<sub>ST</sub>) instead of forced GT/GQ
+  genotypes.
+- **Unimplemented sample types**: `mito` and `long_read` rows are declared
+  in the sample-sheet schema and fail loudly at parse time; their calling
+  branches are not built yet.
+
 ## Troubleshooting
 
 **Out of memory during GenotypeGVCFs / GenomicsDBImport**:
@@ -500,6 +576,12 @@ the commands to reproduce them; the earlier pre-GLnexus run is in
 - Every row must declare a valid `type` (`individual_wgs`, `pool_seq`, `mito`, `long_read`) — see "Prepare Samples"
 - `pool_seq` rows require `pool_size` (≥ 2); other types must leave `pool_size` empty
 - Or set `samples.fastq_dir` for auto-discovery
+
+**GLnexus joint runs out of memory on multi-sample WGS cohorts**:
+- WGS jointing peaks near ~26 GB per sample on the 1.3 Gb genome; 2 samples
+  exceed a 28 GB WSL memory cap (OOM-kill in `genotype_gvcfs`)
+- Run large WGS cohorts on a machine with ≥ 48 GB, or joint per-sample and
+  merge (see `docs/validation.md`, random public WGS run)
 
 **GPU mode: docker/gpus errors**:
 - Ensure Docker Desktop WSL2 integration is enabled and `docker run --gpus all` works
