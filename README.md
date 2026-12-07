@@ -485,12 +485,17 @@ population-genetic results — see the caveats in
 the commands to reproduce them; the earlier pre-GLnexus run is in
 [`docs/run_results.md`](docs/run_results.md).
 
-A second validation drew **random** ENA WGS runs (logged seeds) and let the
-QC gates judge them: 2 of 3 draws were refused (one capture-mislabeled
-despite its WGS tag, one 13.2×→5.2× shallow), and the two genuine samples
-completed the GPU path with **Ti/Tv 1.32 / 1.73** and the F1534C
-`MAPQ0_ONLY` audit reproducing on both — see `docs/validation.md`,
-"random public WGS run".
+A second exercise drew **random** ENA WGS runs (logged seeds,
+`scripts/draw_random_ena.py`) and let the QC gates judge them: in a
+three-run draw, two did not match their metadata (a polyA library tagged
+WGS; a 13.2× claim delivered at 5.2× — a short-insert library whose
+read-through fastp discards). The two genuine samples completed the GPU
+path as **single-sample joints** (2-sample WGS jointing exceeds this
+machine's memory; not a substitute for joint calling) with Ti/Tv 1.32 /
+1.73 (depth-stratified values in the doc) and the F1534C all-MAPQ0
+multi-mapping signature in both. This is a machinery exercise — call
+accuracy is not assessed. See `docs/validation.md`, "random public WGS
+run".
 
 ## Troubleshooting
 
@@ -509,10 +514,12 @@ completed the GPU path with **Ti/Tv 1.32 / 1.73** and the F1534C
 - Or set `samples.fastq_dir` for auto-discovery
 
 **GLnexus joint runs out of memory on multi-sample WGS cohorts**:
-- WGS jointing peaks near ~26 GB per sample on the 1.3 Gb genome; 2 samples
-  exceed a 28 GB WSL memory cap (OOM-kill in `genotype_gvcfs`)
-- Run large WGS cohorts on a machine with ≥ 48 GB, or joint per-sample and
-  merge (see `docs/validation.md`, random public WGS run)
+- WGS jointing scales with sample count: 2 samples exceeded a 28 GB WSL
+  memory cap (OOM-kill in `genotype_gvcfs`); single-sample peaks ~26.8 GB
+- For real multi-sample WGS cohorts on limited hardware, run GLnexus
+  **sharded by region (`--bed` per contig, then merge)**, or use a ≥48 GB
+  machine. Per-sample joints are *not* joint calling — see
+  `docs/validation.md`, "random public WGS run"
 
 **GPU mode: docker/gpus errors**:
 - Ensure Docker Desktop WSL2 integration is enabled and `docker run --gpus all` works
