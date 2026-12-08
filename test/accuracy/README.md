@@ -86,3 +86,16 @@ phenotype-contrast numbers at V410L/V1016I for the PRJNA731165 pools
 3. Every cell reports all seeds (spread, not cherry-picked means).
 4. A claim that fails is reported as a failure in the summary table with
    its numbers.
+
+## Threshold changes
+
+- **2026-12-07 (before full-grid launch, during smoke):** the `trim_overlap`
+  clipper now drops pairs whose clipped reads are <15 bp. With the simulated
+  short-insert profile (60 bp reads on 61±10 bp inserts) nearly every pair
+  fully overlaps, so honest clipping leaves ~1 bp per read — **clip-on cells
+  for the short library will lose most/all pairs** (coverage collapse), and
+  A5's "clip-on error within 2× of normal" criterion will read NO_DATA.
+  This is the truthful behavior: a real fully-overlapping library has the
+  same property (the real 95/61 case survives only via adapter read-through
+  and insert-size spread). A5 is therefore reported as-is, with the clip-on
+  cells marked as a coverage-collapse finding rather than a comparison.

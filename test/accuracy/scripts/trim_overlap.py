@@ -39,7 +39,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     op = gzip.open if a.r1.endswith(".gz") else open
-    n = trimmed = 0
+    n = trimmed = dropped = 0
     with op(a.r1, "rt") as f1, op(a.r2, "rt") as f2, \
             gzip.open(a.out1, "wt") as o1, gzip.open(a.out2, "wt") as o2:
         while True:
@@ -58,14 +58,23 @@ def main(argv=None):
             if k:
                 trimmed += 1
                 cut2 = min(k, len(s2))
-                s2, q2 = s2[: len(s2) - cut2], q2[: len(q2) - cut2]
+                s2n, q2n = s2[: len(s2) - cut2], q2[: len(q2) - cut2]
                 excess = k - cut2
+                s1n, q1n = s1, q1
                 if excess:
-                    s1, q1 = s1[: len(s1) - excess], q1[: len(q1) - excess]
+                    s1n, q1n = s1[: len(s1) - excess], q1[: len(q1) - excess]
+                # a fully-overlapping pair has almost no unique sequence:
+                # honest clipping leaves <15bp on either read - drop the pair
+                # (parity kept: both files skip the same record index).
+                if len(s1n) < 15 or len(s2n) < 15:
+                    dropped += 1
+                    continue
+                s1, s2, q1, q2 = s1n, s2n, q1n, q2n
             o1.write(f"{h1}{s1}\n{p1}{q1}\n")
             o2.write(f"{h2}{s2}\n{p2}{q2}\n")
     print(f"[trim_overlap] {n:,} pairs, {trimmed:,} trimmed "
-          f"({100 * trimmed / max(n, 1):.1f}%)", file=sys.stderr)
+          f"({100 * trimmed / max(n, 1):.1f}%), "
+          f"{dropped:,} pairs dropped (<15bp after clip)", file=sys.stderr)
 
 
 if __name__ == "__main__":
