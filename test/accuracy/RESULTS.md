@@ -3,19 +3,57 @@
 **Scored against the declaration at tag `accuracy-claims-v1` (commit 0ec08ae).**
 TEST region quoted per honesty rule 2; TUNE numbers appear explicitly as "for contrast".
 
-## Reading notes added after the run (labelled post-hoc — see RESULTS amendments)
+## Post-hoc notes (recorded here so the declaration file stays byte-identical to its tag)
 
-- vcfeval is genotype-aware by default: a call with the right alleles but the
+- **Declaration-file amendments live here, not in the README.** TUNE numbers
+  in this file are always labelled "for contrast"; they are never claimed as
+  results. Rule 2 of the declaration is read to require that labelling.
+- **Truth-regeneration incident (2026-12-08, logged per rule 1):** the TEST
+  region was first prepped 2026-12-07 ~12:45 by a mis-launched grid run using
+  an intermediate uncommitted version of the truth planter whose deletion
+  records had an empty ALT field (invalid VCF; rtg vcfeval returned no data
+  for all TEST cells). The deletion-anchor fix and scoring fixes were in
+  place by the suite's first commit (0ec08ae). After the grid completed, the
+  TEST truth was regenerated with the committed script — **positional
+  identity verified: all 6,660 planted positions identical to the original
+  planting (same seed 777)** — and every TEST cell was rescored against it
+  using the kept per-cell `cohort.filtered.vcf.gz`. No cell was re-run on
+  the GPU; no positions changed; only the deletion-record representation
+  was corrected.
+- **Harness commit after results (d219901, 2026-12-08 19:24):** the sim-slot
+  throttle limits ART-job concurrency to one at a time and adds log
+  directives. It changes scheduling only; all scoring in this file comes
+  from grid runs under the pre-throttle DAG, and the throttle cannot alter
+  any cell's outputs (it was added for disk-space bounding during runs).
+- **Declared-definition limitation (read before quoting "unique context"):**
+  the declaration defines unique context as everything outside the
+  constructed PARALOG_1 duplicate. That includes the *natural* repeats of
+  AaegL5 inside each block — the chr2:20-50 Mb TEST block carries
+  substantial natural-repeat content, so v1 "unique context" conflates
+  clean DNA with natural repeats. The v1 numbers are reported as declared;
+  the stratification fix is a v2 design change, not a re-scoring.
+- **Initial reporting error, corrected (2026-12-08):** the first version of
+  these results reported "~175 false-positive calls per 10× cell" from a
+  genotype-join script with a field-count bug (it skipped every record, so
+  the join silently matched nothing and miscounted both FP and TP
+  categories). The corrected per-cell breakdown is below; the headline
+  decomposition (allele precision vs genotype precision) comes from rtg
+  vcfeval and was unaffected.
+
+## Reading notes (post-hoc, labelled)
+
+- vcfeval is genotype-aware by default: a call with the right alleles but
   wrong zygosity counts as both a false positive and a false negative. The
-  precision column below therefore mixes zygosity errors with false variants;
-  an allele-level pass (`--squash-ploidy`) is reported alongside for the
-  headline cells.
+  precision column below therefore mixes zygosity errors with false
+  variants; the allele-level (`--squash-ploidy`) decomposition is reported
+  alongside.
 - A1's recall criterion and P1's ±0.05-at-20× criterion could not have been
   met by design (the DP<10 mask; binomial sampling noise). Those FAILs
-  measure the rule, not only the pipeline. The v2 declaration replaces them.
+  measure the rule, not only the pipeline. The v2 declaration replaces
+  them.
 - A6 is trivially satisfiable by construction (reads from an unmutated
-  reference leave nothing to miscall); the planted-region false-positive
-  counts are the real FP measure.
+  reference leave nothing to miscall); the planted-region breakdown below is
+  the real FP measure.
 
 ## Claim verdicts (TEST region, 5 seeds, per honesty rule 2)
 
@@ -54,12 +92,32 @@ post-filter depth ≥10: 2× → 0.0001, 5× → 0.026, 10× → 0.43, 20× → 
 30× → 0.89. A1's recall thresholds are unreachable under the mask at any
 depth — the mask trades recall for precision. This quantifies the trade.
 
-## Finding 3 — confident false positives
+## Finding 3 — confident false positives (corrected 2026-12-08; see post-hoc notes)
 
-Null controls: no calls from variant-free reads. But in the planted region
-the ~175 false-positive calls per 10× cell carry GQ≥30 — DeepVariant
-assigns high confidence to some wrong calls, so **GQ alone is not a
-sufficient accuracy filter** (A4 fails for that reason).
+Multi-seed decomposition (TEST 10× normal, seeds 200–204), allele level
+(`--squash-ploidy`) vs exact position+allele join:
+
+| seed | PASS calls | allele TP | allele FP | allele P | exact-join unmatched (all indels) |
+|---|---|---|---|---|---|
+| 200 | 5,123 | 2,855 | 3 | 0.9990 | 113 |
+| 201 | 5,134 | 2,892 | 3 | 0.9990 | 132 |
+| 202 | 5,105 | 2,926 | 1 | 0.9997 | 120 |
+| 203 | 5,067 | 2,825 | 3 | 0.9989 | 124 |
+| 204 | 5,106 | 2,875 | 2 | 0.9993 | 122 |
+
+- The exact-join "unmatched" records are **all indels and zero SNPs**;
+  they are left-alignment representation variants of *true* planted indels
+  (e.g. truth `51325 CTTTTC>C` called as `51322 CTTCTT>C`). rtg vcfeval,
+  which normalizes internally, counts only 1–3 genuine allele-level FPs
+  per cell.
+- **No SNP-level variant leakage exists in any seed** — the earlier
+  "~175 FPs per cell" was the reporting error described in the post-hoc
+  notes.
+- A4's verdict (FAIL) rests on those 1–3 genuine indel FPs carrying
+  GQ≥30 — the *direction* of the calibration finding stands; its
+  magnitude is ~10² smaller than the erroneous first report.
+- v2 declares truth normalization (`bcftools norm -f ref -m -any`) at prep
+  time to remove the representation component.
 
 ## Reproducibility notes
 

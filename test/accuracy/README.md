@@ -1,17 +1,13 @@
 # Accuracy claims — pre-declared before any run
 
 **Status: DECLARED 2026-12-07, before the first accuracy cell was executed.**
-Frozen at tag `accuracy-claims-v1` (commit 0ec08ae). These thresholds were
-fixed before running. Any threshold change after seeing results must be
-logged in "Threshold changes" at the bottom of this file, justified, and
-re-scored on the tuning region only.
-
-**Results live in a separate file — `test/accuracy/RESULTS.md` — so this
-declaration stays exactly as tagged.**
+These thresholds were fixed before running. Any threshold change after seeing
+results must be logged in "Threshold changes" at the bottom of this file,
+justified, and re-scored on the tuning region only.
 
 The December 2026 random-public-data exercise verified the machinery ran
-correctly; it did not measure accuracy. This suite measures accuracy
-against constructed truth.
+correctly; it did not measure accuracy. This suite measures accuracy against
+constructed truth.
 
 ## Regions (tuning/test split)
 
@@ -28,13 +24,6 @@ everything else is "unique context." This recreates the F1534C situation
 with controlled truth instead of a RepeatMasker BED (a RepeatMasker BED can
 be dropped in later to re-stratify; the constructed paralog has the
 advantage of being exactly 0-mismatch).
-
-**Declared limitation (noted after v1, for v2):** "unique context" as
-defined here includes the *natural* repeats of AaegL5 inside each block —
-chr2:20-50 Mb carries substantial natural collapsed-repeat content, and
-v1 results conflate the constructed paralog context with natural repeats.
-v1 numbers are reported as declared; the stratification fix is a v2 design
-change, not a re-scoring of v1.
 
 ## Claims and pass criteria
 
@@ -81,7 +70,9 @@ phenotype-contrast numbers at V410L/V1016I for the PRJNA731165 pools
   shorter than the insert; the fully-overlapping mechanics of the real
   95 bp-read/61 bp-insert case are preserved, though adapter read-through
   is not simulated — ART emits no adapters).
-- Downsampling-deep and bamsurgeon layers are deferred (v2 candidates);
+- **The pool layer is the strongest part** because its truth is exact and
+  its machinery (mpileup) is simple.
+- **Downsampled-deep and bamsurgeon layers are deferred** (v2 candidates);
   downsampling shares the truth caller's biases, bamsurgeon is
   type-limited — both would triangulate, neither is in v1.
 - The orthogonal Sanger layer belongs to the MSc data, not this suite.
@@ -90,38 +81,8 @@ phenotype-contrast numbers at V410L/V1016I for the PRJNA731165 pools
 
 1. Thresholds above were fixed before the first run. Any later change goes
    in "Threshold changes" with a one-line justification.
-2. **Reported results come from the TEST region/seeds only.** TUNE cells
-   exist to absorb any threshold revision honestly. TUNE numbers may
-   appear *only* explicitly labelled "for contrast" — they are never
-   claimed as results.
+2. Reported results come from the TEST region/seeds only. TUNE cells exist
+   to absorb any threshold revision honestly.
 3. Every cell reports all seeds (spread, not cherry-picked means).
 4. A claim that fails is reported as a failure in the summary table with
    its numbers.
-
-## Threshold changes
-
-- **2026-12-07 (before full-grid launch, during smoke):** the `trim_overlap`
-  clipper now drops pairs whose clipped reads are <15 bp. With the simulated
-  short-insert profile (60 bp reads on 61±10 bp inserts) nearly every pair
-  fully overlaps, so honest clipping leaves ~1 bp per read — **clip-on cells
-  for the short library will lose most/all pairs** (coverage collapse), and
-  A5's "clip-on error within 2× of normal" criterion will read NO_DATA.
-  This is the truthful behavior: a real fully-overlapping library has the
-  same property (the real 95/61 case survives only via adapter read-through
-  and insert-size spread). A5 is therefore reported as-is, with the clip-on
-  cells marked as a coverage-collapse finding rather than a comparison.
-- **2026-12-08 (after the full grid, before reporting):** results were
-  moved to a separate file (`RESULTS.md`) so this declaration remains
-  exactly as tagged (`accuracy-claims-v1`, commit 0ec08ae).
-- **2026-12-08 (logging a runtime incident, not a threshold change):** the
-  TEST region was first prepped at 12:45 on 2026-12-07 by a mis-launched
-  grid run using an intermediate, uncommitted version of the truth planter
-  whose deletion records had an empty ALT field (invalid VCF; rtg vcfeval
-  returned no data for all TEST cells). The deletion-anchor fix and the
-  scoring fixes were all in place by the suite's first commit (0ec08ae).
-  After the grid completed, the TEST truth was regenerated with the
-  committed script — **positional identity verified (all 6,660 planted
-  positions identical to the original planting, same seed 777)** — and
-  every TEST cell was rescored against it using the kept per-cell
-  `cohort.filtered.vcf.gz`. No cell was re-run on the GPU; no positions
-  changed; only the deletion-record representation was corrected.
