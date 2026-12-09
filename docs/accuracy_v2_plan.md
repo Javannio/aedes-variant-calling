@@ -34,6 +34,28 @@ results cell below is `TBD`.
 | F3 | F1 + F2 | both set |
 | L1 | overlap clipping on (existing) | as v1 |
 
+### Harness facts measured during branch integration (2026-12-08, no v2 cells run)
+
+- **Constructed collapsed segment validated mechanically** (bwa, 2 Mb toy):
+  the extra copy (simulated at 2× depth to match the diploid in-place
+  coverage) produces **2.04× observed depth** inside the segment. Truth
+  planted there is ambiguous by construction — **B6's metric is the
+  fraction of in-segment calls masked `HIGH_DEPTH` by F1, not accuracy.**
+- **v1's repeat-mode evidence**: the chr2 het→hom dropout sites showed
+  *normal* DP (10–17) with zero variant-level leakage — consistent with
+  ALT-uniqueness/REF-ambiguity mapping bias, which the MQ0F filter (F2)
+  targets and the depth filter (F1) would miss. The ablation (F0/F1/F2/F3)
+  decides which filter carries which mode; no pre-commitment.
+- **Truth is left-normalized at prep** (`bcftools norm -f <block ref> -m
+  -any`) and each block's `truth.sha256` is recorded with the block TSV —
+  v1 measured ~120 indel "FPs" per cell that were purely left-align
+  representation.
+- **MQ0F diagnostic (pre-declared, report-only)**: compare MQ0F at
+  het→hom dropout sites against correctly-called hets. Prediction from
+  the v1 mechanism: dropout sites ≈ 0.2–0.5, correct hets ≈ 0. The
+  annotation keeps `-q 0` reads (site_context.py) while DeepVariant
+  drops MAPQ<5, so the annotation sees what the caller discarded.
+
 Deferred to a later version, not in v2: a post-filter classifier, two-caller consensus, a genotype-likelihood
 branch for < 8×. Adding them now would make every comparison ambiguous.
 

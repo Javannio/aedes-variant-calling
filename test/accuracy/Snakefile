@@ -96,6 +96,9 @@ rule prep_region:
         truth=os.path.join(OUT, "{region}", "prep", "truth.vcf.gz"),
         ubed=os.path.join(OUT, "{region}", "prep", "unique.bed"),
         rbed=os.path.join(OUT, "{region}", "prep", "repeat.bed"),
+        cbed=os.path.join(OUT, "{region}", "prep", "collapsed.bed"),
+        cfa=os.path.join(OUT, "{region}", "prep", "collapsed.fa"),
+        truthsha=os.path.join(OUT, "{region}", "prep", "truth.sha256"),
         fai=os.path.join(OUT, "{region}", "prep", "region.fa.fai"),
         dictf=os.path.join(OUT, "{region}", "prep", "region.dict"),
         bwt=os.path.join(OUT, "{region}", "prep", "region.fa.bwt"),
@@ -107,6 +110,8 @@ rule prep_region:
         start=lambda wc: REGIONS[wc.region]["start"],
         end=lambda wc: REGIONS[wc.region]["end"],
         dup=lambda wc: REGIONS[wc.region]["dup"] - REGIONS[wc.region]["start"] + 1,
+        collapsed=lambda wc: (REGIONS[wc.region].get("collapsed", 0)
+                               - REGIONS[wc.region]["start"] + 1),
         seed=lambda wc: 777,
         dstdir=lambda wc: os.path.join(OUT, wc.region, "prep")
     threads: 2
@@ -117,13 +122,21 @@ rule prep_region:
             --ref {input.ref} --chrom {params.chrom} \
             --start {params.start} --end {params.end} \
             --dup-start {params.dup} --seed {params.seed} \
+            --collapsed-start {params.collapsed} \
             --n-snps 6000 --n-indels 600 \
             --outdir {params.dstdir} 2>> {log}
         bwa index {params.dstdir}/region.fa 2>> {log}
         samtools faidx {params.dstdir}/region.fa 2>> {log}
         rm -f {params.dstdir}/region.dict {params.dstdir}/truth.vcf.gz*
         gatk CreateSequenceDictionary -R {params.dstdir}/region.fa 2>> {log}
-        bgzip -f {params.dstdir}/truth.vcf && tabix -f -p vcf {params.dstdir}/truth.vcf.gz
+        # left-normalize the truth so representation does not masquerade as
+        # error (v1 finding: ~120 indel "FPs" per cell were left-align shifts)
+        bcftools norm -f {params.dstdir}/region.fa -m -any \
+            {params.dstdir}/truth.vcf -Oz -o {params.dstdir}/truth.norm.vcf.gz 2>> {log}
+        mv {params.dstdir}/truth.norm.vcf.gz {params.dstdir}/truth.vcf.gz
+        tabix -f -p vcf {params.dstdir}/truth.vcf.gz
+        sha256sum {params.dstdir}/truth.vcf.gz | awk '{{print $1}}' \
+            > {params.dstdir}/truth.sha256
         rm -rf {params.dstdir}/sdf
         rtg format -o {params.dstdir}/sdf {params.dstdir}/region.fa 2>> {log}
         """
@@ -135,6 +148,7 @@ rule sim_reads:
         hap2=lambda wc: os.path.join(OUT, wc.region, "prep", "hap2_region.fa"),
         refr=lambda wc: os.path.join(OUT, wc.region, "prep", "ref_region.fa"),
         par=lambda wc: os.path.join(OUT, wc.region, "prep", "paralog.fa"),
+        col=lambda wc: os.path.join(OUT, wc.region, "prep", "collapsed.fa"),
     output:
         r1=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
                         "raw_R1.fastq.gz"),
@@ -146,6 +160,7 @@ rule sim_reads:
         ins=lambda wc: LIBS[wc.lib]["insert"],
         isd=lambda wc: LIBS[wc.lib]["isd"],
         fold=lambda wc: float(wc.depth) / 2.0,
+        colfold=lambda wc: float(wc.depth) * 2.0,   # match diploid in-place
     wildcard_constraints:
         kind="dip|null"
     threads: 4
@@ -169,19 +184,29 @@ rule sim_reads:
         art_illumina -ss HS25 -p -l {params.readlen} -f {wildcards.depth} \
             -m {params.ins} -s {params.isd} -rs $((ARTSEED * 10 + 3)) \
             -i {input.par} -o $C/p_ 2>> {log}
-        if [ {wildcards.clip} = on ]; then
+        # collapsed-copy reads: simulated only when the prep emitted a real
+        # collapsed segment (sample carries a second copy, reference one)
+        if [ -s {input.col} ]; then
+            art_illumina -ss HS25 -p -l {params.readlen} -f {params.colfold} \
+                -m {params.ins} -s {params.isd} -rs $((ARTSEED * 10 + 4)) \
+                -i {input.col} -o $C/c_ 2>> {log}
+            cat $C/a_1.fq $C/b_1.fq $C/p_1.fq $C/c_1.fq > $C/pre1.fq
+            cat $C/a_2.fq $C/b_2.fq $C/p_2.fq $C/c_2.fq > $C/pre2.fq
+            rm -f $C/c_*.fq
+        else
             cat $C/a_1.fq $C/b_1.fq $C/p_1.fq > $C/pre1.fq
             cat $C/a_2.fq $C/b_2.fq $C/p_2.fq > $C/pre2.fq
+        fi
+        rm -f $C/a_*.fq $C/b_*.fq $C/p_*.fq
+        if [ {wildcards.clip} = on ]; then
             python3 {SUITE}/scripts/trim_overlap.py \
                 --r1 $C/pre1.fq --r2 $C/pre2.fq \
-                --out1 $C/pre1.cl.fq.gz --out2 $C/pre2.cl.fq.gz 2>> {log}
-            cp $C/pre1.cl.fq.gz {output.r1}
-            cp $C/pre2.cl.fq.gz {output.r2}
+                --out1 {output.r1} --out2 {output.r2} 2>> {log}
         else
-            gzip -c $C/a_1.fq $C/b_1.fq $C/p_1.fq > {output.r1}
-            gzip -c $C/a_2.fq $C/b_2.fq $C/p_2.fq > {output.r2}
+            gzip -c $C/pre1.fq > {output.r1}
+            gzip -c $C/pre2.fq > {output.r2}
         fi
-        rm -f $C/a_*.fq $C/b_*.fq $C/p_*.fq $C/pre*.fq
+        rm -f $C/pre1.fq $C/pre2.fq
         """
 
 # ------------------------------------------------------- run real pipeline
@@ -245,6 +270,7 @@ rule score_cell:
         sdf=lambda wc: os.path.join(OUT, wc.region, "prep", "sdf", "done"),
         ubed=lambda wc: os.path.join(OUT, wc.region, "prep", "unique.bed"),
         rbed=lambda wc: os.path.join(OUT, wc.region, "prep", "repeat.bed"),
+        cbed=lambda wc: os.path.join(OUT, wc.region, "prep", "collapsed.bed"),
     output:
         json=os.path.join(OUT, "summary", "cells",
                           "{region}__{kind}__{depth}__{lib}__{clip}__{seed}.json"),
@@ -252,7 +278,6 @@ rule score_cell:
         kind="dip|null"
     threads: 2
     params:
-        cell=lambda wc: cell_path(wc.region, wc.kind, wc.depth, wc.lib, wc.clip, wc.seed),
         sdfdir=lambda wc: os.path.join(OUT, wc.region, "prep", "sdf"),
     log:
         os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
@@ -263,6 +288,7 @@ rule score_cell:
         python {SUITE}/scripts/score_cell.py \
             --calls {input.vcf} --truth {input.truth} --sdf {params.sdfdir} \
             --unique-bed {input.ubed} --repeat-bed {input.rbed} \
+            --collapsed-bed {input.cbed} \
             --region {wildcards.region} --kind {wildcards.kind} \
             --depth {wildcards.depth} --lib {wildcards.lib} \
             --clip {wildcards.clip} --seed {wildcards.seed} \

@@ -52,6 +52,14 @@ def main(argv=None):
     ap.add_argument("--hom-frac", type=float, default=0.30)
     ap.add_argument("--repeat-snps", type=int, default=60,
                     help="SNPs planted inside the duplicated segment's coords")
+    ap.add_argument("--collapsed-start", type=int, default=0,
+                    help="region coords of a segment the SAMPLE carries twice "
+                         "but the reference carries once (0 = none): reads from "
+                         "an extra unmutated copy are simulated on top of the "
+                         "in-place reads, giving ~2x depth there")
+    ap.add_argument("--collapsed-len", type=int, default=100_000)
+    ap.add_argument("--collapsed-snps", type=int, default=40,
+                    help="SNPs planted inside the collapsed segment's coords")
     ap.add_argument("--outdir", required=True)
     a = ap.parse_args(argv)
 
@@ -63,6 +71,20 @@ def main(argv=None):
     dup_len = 200_000
     dstart, dend = a.dup_start, a.dup_start + dup_len - 1   # 1-based inclusive
     paralog = seq[dstart - 1: dend]
+
+    # collapsed segment: present once in the reference at its coords, but
+    # the sample carries a second (unmutated) copy - simulated reads from
+    # that copy map back here, so in-place hets see ~2x depth with halved AF.
+    # Truth inside is ambiguous by construction: B6 measures how often F1
+    # (HIGH_DEPTH) masks the calls there, not accuracy.
+    use_collapsed = a.collapsed_start > 0
+    cstart, cend = (a.collapsed_start,
+                    a.collapsed_start + a.collapsed_len - 1) if use_collapsed \
+        else (0, 0)
+    if use_collapsed:
+        assert not (dstart <= cstart <= dend or dstart <= cend <= dend), \
+            "collapsed segment must not overlap the paralog duplicate"
+        assert cend < L - 150, "collapsed segment out of range"
 
     # reserved intervals so no two planted variants overlap (or nearly do)
     reserved = []
@@ -83,16 +105,25 @@ def main(argv=None):
                 out.append(p)
         return sorted(out)
 
+    def in_special(p):
+        if dstart <= p <= dend:
+            return "repeat"
+        if use_collapsed and cstart <= p <= cend:
+            return "collapsed"
+        return None
+
     uniq_pos = sample_positions(a.n_snps * 2, 151, L - 151)[: a.n_snps]
-    uniq_pos = [p for p in uniq_pos if not (dstart <= p <= dend)]
+    uniq_pos = [p for p in uniq_pos if in_special(p) is None]
     while len(uniq_pos) < a.n_snps:
         for p in sample_positions(a.n_snps, 151, L - 151):
-            if not (dstart <= p <= dend) and p not in uniq_pos:
+            if in_special(p) is None and p not in uniq_pos:
                 uniq_pos.append(p)
                 if len(uniq_pos) >= a.n_snps:
                     break
     uniq_pos = sorted(set(uniq_pos))[: a.n_snps]
     rep_pos = sample_positions(a.repeat_snps, dstart + 150, dend - 150)
+    col_pos = (sample_positions(a.collapsed_snps, cstart + 150, cend - 150)
+               if use_collapsed and cend - cstart > 300 else [])
 
     variants = []   # (pos1, ref, alt, kind, context)
     for p in uniq_pos:
@@ -103,11 +134,16 @@ def main(argv=None):
         refb = seq[p - 1]
         alt = rnd.choice([b for b in ACGT if b != refb])
         variants.append((p, refb, alt, "snp", "repeat"))
+    for p in col_pos:
+        refb = seq[p - 1]
+        alt = rnd.choice([b for b in ACGT if b != refb])
+        variants.append((p, refb, alt, "snp", "collapsed"))
 
     indels = []
     while len(indels) < a.n_indels:
         p = rnd.randint(400, L - 400)
-        if dstart - 50 <= p <= dend + 50:
+        if in_special(p) == "repeat" or (use_collapsed and
+                                         cstart - 50 <= p <= cend + 50):
             continue
         refb = seq[p - 1]
         ln = rnd.randint(1, 10)
@@ -174,6 +210,13 @@ def main(argv=None):
     write_fasta(f"{a.outdir}/hap1_region.fa", "REGION_1", h1)
     write_fasta(f"{a.outdir}/hap2_region.fa", "REGION_1", h2)
     write_fasta(f"{a.outdir}/paralog.fa", "PARALOG_1", paralog)
+    # collapsed-copy source: the segment sequence (reference state), emitted
+    # only when a collapsed segment is requested; empty file otherwise
+    if use_collapsed:
+        write_fasta(f"{a.outdir}/collapsed.fa", "COLLAPSED_1",
+                    seq[cstart - 1: cend])
+    else:
+        open(f"{a.outdir}/collapsed.fa", "w").close()
 
     with open(f"{a.outdir}/truth.vcf", "w") as fh:
         fh.write("##fileformat=VCFv4.2\n")
@@ -184,17 +227,31 @@ def main(argv=None):
             fh.write(f"REGION_1\t{r['pos']}\t{r['id']}\t{r['ref']}\t{r['alt']}"
                      f"\t50\t.\tCONTEXT={r['ctx']};TYPE={r['kind']}\tGT\t{r['gt']}\n")
 
+    # unique context excludes BOTH the paralog duplicate and the collapsed
+    # segment (each span is written as its own bed)
+    uniq_spans = [(0, dstart - 1), (dend, L)]
     with open(f"{a.outdir}/unique.bed", "w") as fh:
-        fh.write(f"REGION_1\t0\t{dstart - 1}\n")
-        fh.write(f"REGION_1\t{dend}\t{L}\n")
+        if use_collapsed:
+            for lo, hi in uniq_spans:
+                if lo < cstart - 1:
+                    fh.write(f"REGION_1\t{lo}\t{min(hi, cstart - 1)}\n")
+                if hi > cend:
+                    fh.write(f"REGION_1\t{max(lo, cend)}\t{hi}\n")
+        else:
+            for lo, hi in uniq_spans:
+                fh.write(f"REGION_1\t{lo}\t{hi}\n")
     with open(f"{a.outdir}/repeat.bed", "w") as fh:
         fh.write(f"REGION_1\t{dstart - 1}\t{dend}\n")
+    with open(f"{a.outdir}/collapsed.bed", "w") as fh:
+        if use_collapsed:
+            fh.write(f"REGION_1\t{cstart - 1}\t{cend}\n")
 
     n_het = sum(1 for r in records if "|" in r["gt"] and r["gt"] != "1|1")
     n_hom = sum(1 for r in records if r["gt"] == "1|1")
     print(f"planted: {len(records)} variants "
           f"({len(variants)} snps, {len(indels)} indels; {n_het} het, {n_hom} hom; "
-          f"{len(rep_pos)} in repeat context) -> {a.outdir}", file=sys.stderr)
+          f"{len(rep_pos)} in repeat context, "
+          f"{len(col_pos)} in collapsed context) -> {a.outdir}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -99,7 +99,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pair", nargs=3, action="append", metavar=("TRUTH", "QUERY", "MEAN_DEPTH"), required=True)
     ap.add_argument("--mult", default="none,1.5,2,2.5,3", help="SITE_DP <= mult x mean depth; 'none' = off")
-    ap.add_argument("--mq0", default="none,0.05,0.1,0.2,0.3,0.5", help="MQ0F <= cutoff; 'none' = off")
+    ap.add_argument("--mq0", default="none,0.05,0.1,0.2,0.3,0.4,0.5", help="MQ0F <= cutoff; 'none' = off")
     ap.add_argument("--vtype", default="all", choices=["all", "snp", "indel"])
     ap.add_argument("--target", type=float, default=0.99, help="required Wilson lower bound of genotype precision")
     ap.add_argument("--min-calls", type=int, default=1000)

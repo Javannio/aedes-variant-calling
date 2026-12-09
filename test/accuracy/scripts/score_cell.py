@@ -82,7 +82,12 @@ def load_truth(path):
             p = line.rstrip("\n").split("\t")
             if len(p) < 10:
                 continue
-            ctx = "repeat" if "CONTEXT=repeat" in p[7] else "unique"
+            if "CONTEXT=repeat" in p[7]:
+                ctx = "repeat"
+            elif "CONTEXT=collapsed" in p[7]:
+                ctx = "collapsed"      # ambiguous: excluded from scored stats
+            else:
+                ctx = "unique"
             truth[(p[0], p[1])] = dict(ref=p[3], alt=p[4], gt=p[9], ctx=ctx,
                                        kind="indel" if "TYPE=indel" in p[7] else "snp")
     return truth
@@ -129,6 +134,10 @@ def main(argv=None):
     ap.add_argument("--sdf", required=True)
     ap.add_argument("--unique-bed", required=True)
     ap.add_argument("--repeat-bed", required=True)
+    ap.add_argument("--collapsed-bed", default=None,
+                    help="optional collapsed-segment bed: truth inside is "
+                         "ambiguous by construction; reported, never scored "
+                         "(B6 measures the HIGH_DEPTH mask rate there)")
     ap.add_argument("--region", required=True)
     ap.add_argument("--kind", required=True)     # dip | null
     ap.add_argument("--depth", type=int, required=True)
@@ -149,6 +158,40 @@ def main(argv=None):
         out = os.path.join(evdir, ctx)
         r = rtg_vcfeval(a.truth, a.calls, a.sdf, bed, out)
         res[ctx] = r or {}
+
+    # ---- 1b. collapsed segment (report-only; accuracy there is undefined)
+    if a.collapsed_bed and os.path.exists(a.collapsed_bed) \
+            and os.path.getsize(a.collapsed_bed) > 0:
+        span = []
+        with open(a.collapsed_bed) as fh:
+            for line in fh:
+                p = line.split("\t")
+                if len(p) >= 3:
+                    span.append((int(p[1]), int(p[2])))
+        n_in = n_hd = 0
+        dps = []
+        q = subprocess.run(["bcftools", "query", "-f",
+                            "%POS\t%FILTER\t%REF\t%ALT[\t%DP]\n", a.calls],
+                           capture_output=True, text=True, check=True).stdout
+        for line in q.splitlines():
+            p = line.split("\t")
+            if len(p) < 5:
+                continue
+            pos = int(p[0])
+            if not any(lo <= pos <= hi for lo, hi in span):
+                continue
+            n_in += 1
+            if "HIGH_DEPTH" in p[1]:
+                n_hd += 1
+            if p[4] not in (".", ""):
+                dps.append(int(p[4]))
+        res["collapsed"] = dict(calls_in_segment=n_in,
+                                high_depth_masked=n_hd,
+                                mean_dp=(sum(dps) / len(dps) if dps else None),
+                                note="report-only: accuracy inside a "
+                                     "collapsed segment is undefined; B6 "
+                                     "metric = masked/calls (requires the "
+                                     "context_filter rule to have run)")
 
     # ---- 2. genotype join (calls vs truth, position+allele exact)
     truth = load_truth(a.truth)
