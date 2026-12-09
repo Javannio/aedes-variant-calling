@@ -149,6 +149,8 @@ rule sim_reads:
     wildcard_constraints:
         kind="dip|null"
     threads: 4
+    resources:
+        simslot=1
     log:
         os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
                      "sim.log")
@@ -338,6 +340,8 @@ rule sim_pool:
     wildcard_constraints:
         af=r"[0-9.]+", depth=r"\d+", seed=r"\d+"
     threads: 4
+    resources:
+        simslot=1
     log:
         os.path.join(OUT, "pool", "af{af}_d{depth}_s{seed}", "sim.log")
     shell:
