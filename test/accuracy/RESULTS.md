@@ -92,7 +92,19 @@ post-filter depth ≥10: 2× → 0.0001, 5× → 0.026, 10× → 0.43, 20× → 
 30× → 0.89. A1's recall thresholds are unreachable under the mask at any
 depth — the mask trades recall for precision. This quantifies the trade.
 
-## Finding 3 — confident false positives (corrected 2026-12-08; see post-hoc notes)
+## Finding 3 — confident wrong genotypes, mostly zygosity errors in repeats (corrected 2026-12-08)
+
+Two statements, kept separate:
+
+1. **Genotype-level (as A4 declared it): FAIL stands.** The genotype-aware
+   callset carries wrong-genotype calls with high GQ — overwhelmingly
+   zygosity errors on repeat-associated sites (Finding 1), with only 1–3
+   genuine allele-level false-positive events per cell. GQ alone is not a
+   sufficient correctness filter for genotypes.
+2. **Allele-level: ~100× smaller than the erroneous first report** —
+   1–3 variant-level FPs per 10× cell across all five TEST seeds, versus
+   the "~175" first quoted from the broken join. Zero SNP-level false
+   positives in any seed.
 
 Multi-seed decomposition (TEST 10× normal, seeds 200–204), allele level
 (`--squash-ploidy`) vs exact position+allele join:
@@ -113,9 +125,10 @@ Multi-seed decomposition (TEST 10× normal, seeds 200–204), allele level
 - **No SNP-level variant leakage exists in any seed** — the earlier
   "~175 FPs per cell" was the reporting error described in the post-hoc
   notes.
-- A4's verdict (FAIL) rests on those 1–3 genuine indel FPs carrying
-  GQ≥30 — the *direction* of the calibration finding stands; its
-  magnitude is ~10² smaller than the erroneous first report.
+- A4's verdict (genotype-level FAIL, as declared) stands on the
+  wrong-genotype calls carrying GQ≥30 — the *direction* of the calibration
+  finding is unchanged; the allele-level FP magnitude is ~10² smaller than
+  the erroneous first report, but that is a separate statement from A4.
 - v2 declares truth normalization (`bcftools norm -f ref -m -any`) at prep
   time to remove the representation component.
 
