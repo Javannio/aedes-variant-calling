@@ -70,3 +70,5 @@ test/ref/tiny.fa.fai
 test/ref/tiny.fa.pac
 test/ref/tiny.fa.sa
 test/ref/tiny.dict
+# Accuracy-suite outputs (runs/, local ref copies)
+test/accuracy/runs/
