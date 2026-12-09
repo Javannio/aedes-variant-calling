@@ -41,20 +41,44 @@ results cell below is `TBD`.
   coverage) produces **2.04× observed depth** inside the segment. Truth
   planted there is ambiguous by construction — **B6's metric is the
   fraction of in-segment calls masked `HIGH_DEPTH` by F1, not accuracy.**
+- **Diverged near-copies (0.5%, 1%, 2%): bwa discriminates cleanly.** In
+  the mechanical test, all 59 reads overlapping a planted het inside the
+  diverged span mapped with **MAPQ 60, zero MAPQ-0 fraction** — a
+  0.5%+ mismatch budget is enough for unique alignment. The diverged
+  segments therefore test the *divergence-resolvable* repeat regime; they
+  do **not** reproduce the tie-ambiguity mode. The ambiguity regime needs
+  near-zero divergence (v1's PARALOG_1 is the pure-tie case — and it
+  produced silence, not het→hom). The natural chr2 zygosity failures
+  (normal DP, no leakage) are consistent with *some* intermediate
+  divergence/structure we have not isolated; the retained BAM slices +
+  the MQ0F diagnostic on the natural blocks are what will measure it.
+  State the mechanism as unresolved; do not claim the diverged cells test
+  it.
 - **v1's repeat-mode evidence**: the chr2 het→hom dropout sites showed
-  *normal* DP (10–17) with zero variant-level leakage — consistent with
-  ALT-uniqueness/REF-ambiguity mapping bias, which the MQ0F filter (F2)
-  targets and the depth filter (F1) would miss. The ablation (F0/F1/F2/F3)
-  decides which filter carries which mode; no pre-commitment.
+  *normal* DP (10–17) with zero variant-level leakage. The ablation
+  (F0/F1/F2/F3) decides which filter carries which mode; no
+  pre-commitment.
 - **Truth is left-normalized at prep** (`bcftools norm -f <block ref> -m
   -any`) and each block's `truth.sha256` is recorded with the block TSV —
   v1 measured ~120 indel "FPs" per cell that were purely left-align
   representation.
-- **MQ0F diagnostic (pre-declared, report-only)**: compare MQ0F at
-  het→hom dropout sites against correctly-called hets. Prediction from
-  the v1 mechanism: dropout sites ≈ 0.2–0.5, correct hets ≈ 0. The
-  annotation keeps `-q 0` reads (site_context.py) while DeepVariant
-  drops MAPQ<5, so the annotation sees what the caller discarded.
+- **Evidence retention (v1 lesson: the BAMs were pruned, so the mechanism
+  stayed unverified):** every dip cell at 10× and 20× writes an
+  `evidence/truth_sites.bam` slice (±300 bp around every truth variant)
+  plus `truth_sites.bed` **before** any pruning; the prune daemon never
+  touches `evidence/`, context `*.tsv`, or `*.bed`. The MQ0F dropout
+  diagnostic (pre-declared, report-only) is checked against these slices:
+  prediction from the v1 evidence — dropout sites ≈ 0.2–0.5 MQ0F, correct
+  hets ≈ 0 — **but see the diverged-copies fact above: treat the
+  prediction as unresolved until the natural-block slices are measured.**
+
+### B1 framing (plan-level, decided at integration)
+
+B1 (allele precision ≥ 0.99) is a **sanity claim**: v1 showed 0.9990–0.9997
+allele precision even in the hard block, so B1 will likely pass
+everywhere. The informative claims are the genotype-level ones — **B2
+(genotype precision), B5 (het→hom rate), B6 (filter response)** — and the
+results narrative frames around those, with B1/B4 as background checks.
 
 Deferred to a later version, not in v2: a post-filter classifier, two-caller consensus, a genotype-likelihood
 branch for < 8×. Adding them now would make every comparison ambiguous.

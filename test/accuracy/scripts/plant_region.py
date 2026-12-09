@@ -60,6 +60,17 @@ def main(argv=None):
     ap.add_argument("--collapsed-len", type=int, default=100_000)
     ap.add_argument("--collapsed-snps", type=int, default=40,
                     help="SNPs planted inside the collapsed segment's coords")
+    ap.add_argument("--diverged-start", type=int, default=0,
+                    help="region coords of a 100kb source segment whose "
+                         "SAMPLE carries near-copies at --diverged-levels "
+                         "(reference keeps only the in-place copy; reads "
+                         "from the diverged copies map back here with "
+                         "mismatches - the controlled model of the natural "
+                         "repeat failure; 0 = none)")
+    ap.add_argument("--diverged-levels", default="0.005,0.01,0.02",
+                    help="comma list of divergence levels for the copies")
+    ap.add_argument("--diverged-snps", type=int, default=40,
+                    help="SNPs planted inside the diverged source span")
     ap.add_argument("--outdir", required=True)
     a = ap.parse_args(argv)
 
@@ -86,6 +97,23 @@ def main(argv=None):
             "collapsed segment must not overlap the paralog duplicate"
         assert cend < L - 150, "collapsed segment out of range"
 
+    # diverged near-copies: the reference keeps only the in-place segment;
+    # the sample carries near-copies at each divergence level. Reads from
+    # those copies map back with mismatches, so a planted ALT in the span
+    # tends to map uniquely while REF-supporting reads stay ambiguous -
+    # the controlled model of v1's natural-repeat zygosity failure.
+    div_levels = [float(x) for x in a.diverged_levels.split(",") if x.strip()]
+    use_diverged = a.diverged_start > 0
+    vstart, vend = (a.diverged_start,
+                    a.diverged_start + 100_000 - 1) if use_diverged else (0, 0)
+    if use_diverged:
+        assert not (dstart <= vstart <= dend or dstart <= vend <= dend), \
+            "diverged span must not overlap the paralog duplicate"
+        if use_collapsed:
+            assert not (cstart <= vstart <= cend or cstart <= vend <= cend), \
+                "diverged span must not overlap the collapsed segment"
+        assert vend < L - 150, "diverged span out of range"
+
     # reserved intervals so no two planted variants overlap (or nearly do)
     reserved = []
 
@@ -110,6 +138,8 @@ def main(argv=None):
             return "repeat"
         if use_collapsed and cstart <= p <= cend:
             return "collapsed"
+        if use_diverged and vstart <= p <= vend:
+            return "diverged"
         return None
 
     uniq_pos = sample_positions(a.n_snps * 2, 151, L - 151)[: a.n_snps]
@@ -124,6 +154,8 @@ def main(argv=None):
     rep_pos = sample_positions(a.repeat_snps, dstart + 150, dend - 150)
     col_pos = (sample_positions(a.collapsed_snps, cstart + 150, cend - 150)
                if use_collapsed and cend - cstart > 300 else [])
+    div_pos = (sample_positions(a.diverged_snps, vstart + 150, vend - 150)
+               if use_diverged else [])
 
     variants = []   # (pos1, ref, alt, kind, context)
     for p in uniq_pos:
@@ -138,6 +170,10 @@ def main(argv=None):
         refb = seq[p - 1]
         alt = rnd.choice([b for b in ACGT if b != refb])
         variants.append((p, refb, alt, "snp", "collapsed"))
+    for p in div_pos:
+        refb = seq[p - 1]
+        alt = rnd.choice([b for b in ACGT if b != refb])
+        variants.append((p, refb, alt, "snp", "diverged"))
 
     indels = []
     while len(indels) < a.n_indels:
@@ -217,6 +253,21 @@ def main(argv=None):
                     seq[cstart - 1: cend])
     else:
         open(f"{a.outdir}/collapsed.fa", "w").close()
+    # diverged near-copies: the source segment (unmutated reference state)
+    # with random mismatches at each level - emitted as single-contig
+    # read sources; empty files when no diverged span is requested
+    if use_diverged:
+        for i, lvl in enumerate(div_levels, start=1):
+            s = list(seq[vstart - 1: vend])
+            n_mm = max(1, int(len(s) * lvl))
+            for _ in range(n_mm):
+                j = rnd.randrange(len(s))
+                s[j] = rnd.choice([b for b in ACGT if b != s[j]])
+            write_fasta(f"{a.outdir}/diverged_{i}.fa", f"DIVERGED_{i}",
+                        "".join(s))
+    else:
+        for i in range(1, 4):
+            open(f"{a.outdir}/diverged_{i}.fa", "w").close()
 
     with open(f"{a.outdir}/truth.vcf", "w") as fh:
         fh.write("##fileformat=VCFv4.2\n")
@@ -227,31 +278,36 @@ def main(argv=None):
             fh.write(f"REGION_1\t{r['pos']}\t{r['id']}\t{r['ref']}\t{r['alt']}"
                      f"\t50\t.\tCONTEXT={r['ctx']};TYPE={r['kind']}\tGT\t{r['gt']}\n")
 
-    # unique context excludes BOTH the paralog duplicate and the collapsed
-    # segment (each span is written as its own bed)
-    uniq_spans = [(0, dstart - 1), (dend, L)]
+    # unique context = the complement of every special span
+    special = [(dstart - 1, dend)]
+    if use_collapsed:
+        special.append((cstart - 1, cend))
+    if use_diverged:
+        special.append((vstart - 1, vend))
+    special.sort()
     with open(f"{a.outdir}/unique.bed", "w") as fh:
-        if use_collapsed:
-            for lo, hi in uniq_spans:
-                if lo < cstart - 1:
-                    fh.write(f"REGION_1\t{lo}\t{min(hi, cstart - 1)}\n")
-                if hi > cend:
-                    fh.write(f"REGION_1\t{max(lo, cend)}\t{hi}\n")
-        else:
-            for lo, hi in uniq_spans:
-                fh.write(f"REGION_1\t{lo}\t{hi}\n")
+        cur = 0
+        for lo, hi in special:
+            if lo > cur:
+                fh.write(f"REGION_1\t{cur}\t{lo}\n")
+            cur = max(cur, hi)
+        if cur < L:
+            fh.write(f"REGION_1\t{cur}\t{L}\n")
     with open(f"{a.outdir}/repeat.bed", "w") as fh:
         fh.write(f"REGION_1\t{dstart - 1}\t{dend}\n")
     with open(f"{a.outdir}/collapsed.bed", "w") as fh:
         if use_collapsed:
             fh.write(f"REGION_1\t{cstart - 1}\t{cend}\n")
+    with open(f"{a.outdir}/diverged.bed", "w") as fh:
+        if use_diverged:
+            fh.write(f"REGION_1\t{vstart - 1}\t{vend}\n")
 
     n_het = sum(1 for r in records if "|" in r["gt"] and r["gt"] != "1|1")
     n_hom = sum(1 for r in records if r["gt"] == "1|1")
     print(f"planted: {len(records)} variants "
           f"({len(variants)} snps, {len(indels)} indels; {n_het} het, {n_hom} hom; "
-          f"{len(rep_pos)} in repeat context, "
-          f"{len(col_pos)} in collapsed context) -> {a.outdir}", file=sys.stderr)
+          f"{len(rep_pos)} in repeat, {len(col_pos)} in collapsed, "
+          f"{len(div_pos)} in diverged context) -> {a.outdir}", file=sys.stderr)
 
 
 if __name__ == "__main__":

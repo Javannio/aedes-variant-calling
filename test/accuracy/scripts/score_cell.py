@@ -86,6 +86,8 @@ def load_truth(path):
                 ctx = "repeat"
             elif "CONTEXT=collapsed" in p[7]:
                 ctx = "collapsed"      # ambiguous: excluded from scored stats
+            elif "CONTEXT=diverged" in p[7]:
+                ctx = "diverged"       # report-only regime (see plan doc)
             else:
                 ctx = "unique"
             truth[(p[0], p[1])] = dict(ref=p[3], alt=p[4], gt=p[9], ctx=ctx,

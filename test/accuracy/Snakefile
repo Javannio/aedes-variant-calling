@@ -77,10 +77,15 @@ def cell_path(region, kind, depth, lib, clip, seed):
 D_CELLS = diploid_cells()
 P_CELLS = pool_cells() if MODE in ("grid", "pool", "smoke") else []
 
+EV_CELLS = [(r, k, d, l, c, s) for (r, k, d, l, c, s) in D_CELLS
+            if k == "dip" and d in (10, 20)]
+
 rule all:
     input:
         [os.path.join(OUT, "summary", "grid.tsv")] if D_CELLS else [],
         [os.path.join(OUT, "summary", "pools.tsv")] if P_CELLS else [],
+        [os.path.join(OUT, r, f"{k}_{d}x_{l}_clip{c}_s{s}", "evidence",
+                      "truth_sites.bam") for (r, k, d, l, c, s) in EV_CELLS],
 
 
 # ------------------------------------------------------------- region prep
@@ -98,6 +103,10 @@ rule prep_region:
         rbed=os.path.join(OUT, "{region}", "prep", "repeat.bed"),
         cbed=os.path.join(OUT, "{region}", "prep", "collapsed.bed"),
         cfa=os.path.join(OUT, "{region}", "prep", "collapsed.fa"),
+        div1=os.path.join(OUT, "{region}", "prep", "diverged_1.fa"),
+        div2=os.path.join(OUT, "{region}", "prep", "diverged_2.fa"),
+        div3=os.path.join(OUT, "{region}", "prep", "diverged_3.fa"),
+        vbed=os.path.join(OUT, "{region}", "prep", "diverged.bed"),
         truthsha=os.path.join(OUT, "{region}", "prep", "truth.sha256"),
         fai=os.path.join(OUT, "{region}", "prep", "region.fa.fai"),
         dictf=os.path.join(OUT, "{region}", "prep", "region.dict"),
@@ -112,6 +121,8 @@ rule prep_region:
         dup=lambda wc: REGIONS[wc.region]["dup"] - REGIONS[wc.region]["start"] + 1,
         collapsed=lambda wc: (REGIONS[wc.region].get("collapsed", 0)
                                - REGIONS[wc.region]["start"] + 1),
+        diverged=lambda wc: (REGIONS[wc.region].get("diverged", 0)
+                             - REGIONS[wc.region]["start"] + 1),
         seed=lambda wc: 777,
         dstdir=lambda wc: os.path.join(OUT, wc.region, "prep")
     threads: 2
@@ -123,6 +134,7 @@ rule prep_region:
             --start {params.start} --end {params.end} \
             --dup-start {params.dup} --seed {params.seed} \
             --collapsed-start {params.collapsed} \
+            --diverged-start {params.diverged} \
             --n-snps 6000 --n-indels 600 \
             --outdir {params.dstdir} 2>> {log}
         bwa index {params.dstdir}/region.fa 2>> {log}
@@ -149,6 +161,9 @@ rule sim_reads:
         refr=lambda wc: os.path.join(OUT, wc.region, "prep", "ref_region.fa"),
         par=lambda wc: os.path.join(OUT, wc.region, "prep", "paralog.fa"),
         col=lambda wc: os.path.join(OUT, wc.region, "prep", "collapsed.fa"),
+        div1=lambda wc: os.path.join(OUT, wc.region, "prep", "diverged_1.fa"),
+        div2=lambda wc: os.path.join(OUT, wc.region, "prep", "diverged_2.fa"),
+        div3=lambda wc: os.path.join(OUT, wc.region, "prep", "diverged_3.fa"),
     output:
         r1=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
                         "raw_R1.fastq.gz"),
@@ -184,18 +199,31 @@ rule sim_reads:
         art_illumina -ss HS25 -p -l {params.readlen} -f {wildcards.depth} \
             -m {params.ins} -s {params.isd} -rs $((ARTSEED * 10 + 3)) \
             -i {input.par} -o $C/p_ 2>> {log}
-        # collapsed-copy reads: simulated only when the prep emitted a real
-        # collapsed segment (sample carries a second copy, reference one)
+        # build the sample read pool: in-place (a,b) + paralog (p) +
+        # diverged near-copies + collapsed copy, all append-only
+        cat $C/a_1.fq $C/b_1.fq $C/p_1.fq > $C/pre1.fq
+        cat $C/a_2.fq $C/b_2.fq $C/p_2.fq > $C/pre2.fq
+        # diverged near-copies (conditional on non-empty sources)
+        DIVI=0
+        for D in {input.div1} {input.div2} {input.div3}; do
+            if [ -s "$D" ]; then
+                DIVI=$((DIVI+1))
+                art_illumina -ss HS25 -p -l {params.readlen} -f {wildcards.depth} \
+                    -m {params.ins} -s {params.isd} -rs $((ARTSEED * 10 + 40 + DIVI)) \
+                    -i "$D" -o $C/dv${{DIVI}}_ 2>> {log}
+                cat $C/dv${{DIVI}}_1.fq >> $C/pre1.fq
+                cat $C/dv${{DIVI}}_2.fq >> $C/pre2.fq
+                rm -f $C/dv${{DIVI}}_*.fq
+            fi
+        done
+        # collapsed copy: at 2x fold to match the diploid in-place coverage
         if [ -s {input.col} ]; then
             art_illumina -ss HS25 -p -l {params.readlen} -f {params.colfold} \
                 -m {params.ins} -s {params.isd} -rs $((ARTSEED * 10 + 4)) \
                 -i {input.col} -o $C/c_ 2>> {log}
-            cat $C/a_1.fq $C/b_1.fq $C/p_1.fq $C/c_1.fq > $C/pre1.fq
-            cat $C/a_2.fq $C/b_2.fq $C/p_2.fq $C/c_2.fq > $C/pre2.fq
+            cat $C/c_1.fq >> $C/pre1.fq
+            cat $C/c_2.fq >> $C/pre2.fq
             rm -f $C/c_*.fq
-        else
-            cat $C/a_1.fq $C/b_1.fq $C/p_1.fq > $C/pre1.fq
-            cat $C/a_2.fq $C/b_2.fq $C/p_2.fq > $C/pre2.fq
         fi
         rm -f $C/a_*.fq $C/b_*.fq $C/p_*.fq
         if [ {wildcards.clip} = on ]; then
@@ -221,6 +249,10 @@ rule run_pipeline:
     output:
         vcf=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
                          "variants", "cohort.filtered.vcf.gz"),
+        bam=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                         "aligned", "cell_s{seed}.markdup.bam"),
+        bai=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                         "aligned", "cell_s{seed}.markdup.bam.bai"),
     params:
         cell=lambda wc: cell_path(wc.region, wc.kind, wc.depth, wc.lib, wc.clip, wc.seed),
         prep=lambda wc: os.path.join(OUT, wc.region, "prep"),
@@ -293,6 +325,32 @@ rule score_cell:
             --depth {wildcards.depth} --lib {wildcards.lib} \
             --clip {wildcards.clip} --seed {wildcards.seed} \
             --out {output.json} 2>> {log}
+        """
+
+# --------------------------------------------------- evidence retention
+# v1 pruned the BAMs after scoring, which left the zygosity-error mechanism
+# unverified. v2 keeps the evidence: for dip cells at 10x/20x, a BAM slice
+# around every truth variant site (+/-300bp) survives the prune daemon, so
+# the MQ0F dropout diagnostic can be checked against real alignments.
+rule keep_evidence:
+    input:
+        bam=rules.run_pipeline.output.bam,
+        truth=lambda wc: os.path.join(OUT, wc.region, "prep", "truth.vcf.gz"),
+    output:
+        slice=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                           "evidence", "truth_sites.bam"),
+        bed=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                         "evidence", "truth_sites.bed"),
+    wildcard_constraints:
+        depth="10|20", kind="dip"
+    threads: 2
+    shell:
+        r"""
+        C=$(dirname {output.slice}); mkdir -p $C
+        zcat {input.truth} | grep -v '^#' | awk -v OFS='\t' '{{print "REGION_1", $2-301, $2+300}}' \
+            > {output.bed}
+        samtools view -b -L {output.bed} {input.bam} > {output.slice}
+        samtools index {output.slice}
         """
 
 rule summarize_grid:
