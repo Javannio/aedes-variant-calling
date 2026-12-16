@@ -50,6 +50,59 @@ if MODE == "smoke":
     POOL["depths"] = [40]
     POOL["seeds"] = [300]
 
+# ================= v2: block-based campaign (accuracy-claims-v2) =========
+# Blocks come from design_blocks.py (committed TSV + SHA-256). Each block is
+# a 5 Mb region that receives the constructed paralog, a collapsed segment
+# and diverged near-copies, with planting scaled to its size.
+# phase=tune runs only TUNE-role blocks at 10x/20x (normal library) plus the
+# annotation chain; the tuned thresholds are frozen before phase=test runs.
+PHASE = config.get("phase", "all")           # tune | test | all
+BLOCKS_TSV = config.get("blocks_tsv", os.path.join(SUITE, "blocks_v2.tsv"))
+
+if MODE == "v2":
+    import csv as _csv
+    _rows = list(_csv.DictReader(open(BLOCKS_TSV), delimiter="\t"))
+    REGIONS = {}
+    for b in _rows:
+        s, e = int(b["start"]), int(b["end"])
+        L = e - s
+        REGIONS[b["block_id"]] = dict(
+            chrom=b["chrom"], start=s, end=e,
+            dup=s + L // 10,                    # 200kb paralog duplicate
+            collapsed=s + L // 2,               # collapsed segment
+            diverged=s + 3 * L // 4,             # diverged near-copies
+            seeds=[int(b["seed"])],
+            role=b["role"], tertile=b["tertile"],
+            nsnps=1000, nindels=100)
+    if PHASE in ("tune", "all"):
+        DEPTHS = [10, 20]
+        LIBS_V2 = {"normal": LIBS["normal"]}
+        _keep = {k: v for k, v in REGIONS.items() if v["role"] == "TUNE"}
+        if PHASE == "tune":
+            REGIONS = _keep
+        else:
+            REGIONS = {**_keep, **{k: v for k, v in REGIONS.items()
+                                   if v["role"] == "TEST"}}
+    CLIP_MODES = ["off"]
+    if PHASE == "tune":
+        LIBS = {"normal": LIBS["normal"]}   # tuning uses the normal library only
+    POOL["afs"] = []
+    POOL["depths"] = []
+    POOL["seeds"] = []
+    # extra TEST seeds (3 per block) for the 10x/20x cells, per the plan
+    for k, v in REGIONS.items():
+        if v["role"] == "TEST" and PHASE in ("test", "all"):
+            v["extra_seeds"] = [v["seeds"][0] + 20, v["seeds"][0] + 40,
+                                v["seeds"][0] + 60]
+        else:
+            v["extra_seeds"] = []
+
+
+def region_seeds(r, depth):
+    if depth in (10, 20):
+        return r["seeds"] + r.get("extra_seeds", [])
+    return r["seeds"]
+
 
 def diploid_cells():
     cells = []
@@ -57,7 +110,7 @@ def diploid_cells():
         for d in DEPTHS:
             for lib in LIBS:
                 for clip in (CLIP_MODES if lib == "short" else ["off"]):
-                    for seed in r["seeds"]:
+                    for seed in region_seeds(r, d):
                         cells.append((rname, "dip", d, lib, clip, seed))
             for lib in LIBS:
                 for seed in r["seeds"][:2]:
@@ -86,6 +139,9 @@ rule all:
         [os.path.join(OUT, "summary", "pools.tsv")] if P_CELLS else [],
         [os.path.join(OUT, r, f"{k}_{d}x_{l}_clip{c}_s{s}", "evidence",
                       "truth_sites.bam") for (r, k, d, l, c, s) in EV_CELLS],
+        ([os.path.join(OUT, "summary", "tune_v2.grid.tsv"),
+          os.path.join(OUT, "summary", "tune_v2.choice.tsv")]
+         if MODE == "v2" and PHASE in ("tune", "all") else []),
 
 
 # ------------------------------------------------------------- region prep
@@ -123,6 +179,8 @@ rule prep_region:
                                - REGIONS[wc.region]["start"] + 1),
         diverged=lambda wc: (REGIONS[wc.region].get("diverged", 0)
                              - REGIONS[wc.region]["start"] + 1),
+        nsnps=lambda wc: REGIONS[wc.region].get("nsnps", 6000),
+        nindels=lambda wc: REGIONS[wc.region].get("nindels", 600),
         seed=lambda wc: 777,
         dstdir=lambda wc: os.path.join(OUT, wc.region, "prep")
     threads: 2
@@ -135,7 +193,7 @@ rule prep_region:
             --dup-start {params.dup} --seed {params.seed} \
             --collapsed-start {params.collapsed} \
             --diverged-start {params.diverged} \
-            --n-snps 6000 --n-indels 600 \
+            --n-snps {params.nsnps} --n-indels {params.nindels} \
             --outdir {params.dstdir} 2>> {log}
         bwa index {params.dstdir}/region.fa 2>> {log}
         samtools faidx {params.dstdir}/region.fa 2>> {log}
@@ -293,6 +351,79 @@ YML
         snakemake -s {REPO}/workflow/Snakefile --directory $C --cores 12 \
             > $C/pipeline.log 2>&1
         """
+
+# ------------------------------------------- v2 annotation (tuning evidence)
+# Per-cell context annotation: SITE_DP + MQ0F per site, kept as evidence.
+# Annotated VCF is the single input for the offline threshold grid.
+rule annotate_cell:
+    input:
+        bam=rules.run_pipeline.output.bam,
+        vcf=rules.run_pipeline.output.vcf,
+        ref=lambda wc: os.path.join(OUT, wc.region, "prep", "region.fa"),
+    output:
+        ctx=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                         "evidence", "context.tsv.gz"),
+        avcf=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                          "evidence", "annotated.vcf.gz"),
+        mdepth=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                           "evidence", "mean_depth.txt"),
+    wildcard_constraints:
+        kind="dip"
+    threads: 2
+    params:
+        cell=lambda wc: cell_path(wc.region, wc.kind, wc.depth, wc.lib, wc.clip, wc.seed),
+    shell:
+        r"""
+        C={params.cell}; mkdir -p $C/evidence
+        bash {REPO}/workflow/scripts/mean_depth_covered.sh {input.bam} \
+            > {output.mdepth}
+        python3 {REPO}/workflow/scripts/site_context.py \
+            --bam {input.bam} --ref {input.ref} --vcf {input.vcf} \
+            --out $C/evidence/context.tsv 2>> {log}
+        gzip -f $C/evidence/context.tsv && mv $C/evidence/context.tsv.gz {output.ctx}
+        python3 {SUITE}/scripts/annotate_context.py \
+            --vcf {input.vcf} --ctx {output.ctx} --out {output.avcf} 2>> {log}
+        """
+
+# --------------------------------------------- v2 single tuning pass (TUNE)
+rule tune_v2:
+    input:
+        avcfs=expand(os.path.join(OUT, "{r}", "dip_{d}x_normal_clipoff_s{s}",
+                     "evidence", "annotated.vcf.gz"),
+                     zip, r=[c[0] for c in D_CELLS if c[1] == "dip" and c[3] == "normal"],
+                     d=[c[2] for c in D_CELLS if c[1] == "dip" and c[3] == "normal"],
+                     s=[c[5] for c in D_CELLS if c[1] == "dip" and c[3] == "normal"]),
+        mdepths=expand(os.path.join(OUT, "{r}", "dip_{d}x_normal_clipoff_s{s}",
+                       "evidence", "mean_depth.txt"),
+                       zip, r=[c[0] for c in D_CELLS if c[1] == "dip" and c[3] == "normal"],
+                       d=[c[2] for c in D_CELLS if c[1] == "dip" and c[3] == "normal"],
+                       s=[c[5] for c in D_CELLS if c[1] == "dip" and c[3] == "normal"]),
+    output:
+        grid=os.path.join(OUT, "summary", "tune_v2.grid.tsv"),
+        choice=os.path.join(OUT, "summary", "tune_v2.choice.tsv"),
+    threads: 4
+    run:
+        if not MODE == "v2":
+            with open(output[0], "w") as fh:
+                fh.write("skipped: not v2 mode\n")
+            with open(output[1], "w") as fh:
+                fh.write("skipped: not v2 mode\n")
+        else:
+            pairs = []
+            for avcf, md in zip(input.avcfs, input.mdepths):
+                block = avcf.split(os.sep)[-3]          # block id = dir name
+                truth = os.path.join(OUT, block, "prep", "truth.vcf.gz")
+                mean_depth = open(md).read().strip()
+                pairs.extend(["--pair", truth, avcf, mean_depth])
+            shellcmd = (
+                ["python3", os.path.join(SUITE, "scripts", "tune_filters.py")]
+                + pairs
+                + ["--mult", "none,1.5,2,2.5,3",
+                   "--mq0", "none,0.05,0.1,0.2,0.3,0.4,0.5",
+                   "--vtype", "all", "--target", "0.99",
+                   "--min-calls", "1000",
+                   "--out-prefix", os.path.join(OUT, "summary", "tune_v2")])
+            subprocess.run(shellcmd, check=True)
 
 # ------------------------------------------------------------- scoring
 rule score_cell:

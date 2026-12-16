@@ -1,7 +1,8 @@
 # Accuracy suite v2 — plan and pre-declared rules
 
-**Status: DRAFT.** Review, edit, then commit and tag `accuracy-claims-v2` **before any v2 cell is run**.
-Everything marked PROPOSED is my suggestion, not yet your decision. No v2 results exist; every
+**Status: ACCEPTED.** The PROPOSED thresholds in sections 4 and 5 were accepted
+by the repository owner on 2026-12-08 ("proceed"). Frozen at tag
+`accuracy-claims-v2` before any v2 cell was run. No v2 results exist; every
 results cell below is `TBD`.
 
 ## 1. What v1 taught us (and why v2 changes the design)
@@ -19,10 +20,21 @@ results cell below is `TBD`.
 - 24 blocks × 5 Mb on NC_035107.1 / NC_035108.1 / NC_035109.1, from `design_blocks.py` (seed 7).
   Blocks are scored for repeat content, split into low/mid/high repeat tertiles, and each tertile is split
   half TUNE / half TEST. Both roles contain clean and repeat-rich DNA.
-- The block TSV and its SHA-256 are committed with this file. **Do not edit the TSV after the tag.**
+- **Measured caveat (2026-12-08, before tagging):** AaegL5's soft-mask fraction
+  varies only **44–52%** across the genome (TE-dense everywhere), so the tertile
+  contrast is modest — the tertiles rank-order blocks rather than separating
+  regimes. v1's block contrast (chr1:30–60 vs chr2:20–50) was driven by
+  *segmental duplications*, not total mask fraction. The informative
+  natural-repeat signal in v2 comes from the retained BAM slices and the
+  per-site MQ0F annotations, not from the tertile split itself; B-claims
+  are still reported per-tertile as declared.
+- Block TSV: `test/accuracy/blocks_v2.tsv`,
+  SHA-256 `4bf31ef4c0022fb7a109063b116638af3ea9c502085e24ed85c99f5042953119`.
+  Committed with this file before any v2 cell was run. **Do not edit.**
 - Seeds: TUNE 100–111, TEST 300–311 (one seed per block); 3 extra seeds per TEST block for the 10× and 20× cells.
 - Grid (unchanged from v1 where possible): depths 2, 4, 5, 10, 20, 30×; libraries normal and short; null control.
-- Constructed paralog (PARALOG_1) kept in every block as in v1.
+- Constructed paralog (PARALOG_1) kept in every block as in v1, plus the
+  collapsed segment (B6) and diverged near-copies (regime caveat above).
 
 ## 3. Interventions (each switchable, so each can be ablated)
 
