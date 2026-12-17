@@ -165,3 +165,6 @@ Failures first. State the tuned thresholds, the commit hash, the block-TSV SHA-2
 
 | Date | Commit | Change | Reason | Before → after |
 |------|--------|--------|--------|----------------|
+| 2026-12-08 | 0aac38e | TUNE MQ0F grid gained a 0.4 point (none,0.05,0.1,0.2,0.3,0.4,0.5) | finer sampling near the v1 0.2–0.5 boundary | 6 → 7 mq0 points |
+| 2026-12-17 | 936ab27 | Harness fixes before any v2 result existed: truth VCF declares ##INFO CONTEXT/TYPE headers (BCF write failed at prep); annotate_cell log directive + gzip without same-file mv; annotate_context parses the headerless site_context TSV; tune_v2 block id `[-4]` and output name `.chosen.json` | tune phase could not complete | none: no v2 cell had scored when fixed |
+| 2026-12-17 | 936ab27 | TUNE pass 1 (B13–B24, 10×/20× normal, 24 cells, 29760 truth sites): FEASIBLE → frozen into `config.yaml`: `max_depth_mult 2.5`, `max_mq0_frac null` | declared freeze (section 4) | F0 gt-precision Wilson lo 0.9292 (1194 FP) → 0.9947 at mult 2.5 (55 FP); recall 0.5912 → 0.5894; MQ0 axis flat at every mult |
