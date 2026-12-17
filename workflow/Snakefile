@@ -126,6 +126,14 @@ QC_GATES = {
 }
 GATE_FILES = expand(f"{QC_DIR}/gates/{{sample}}.gate.tsv", sample=SAMPLE_NAMES)
 
+# Context filters for collapsed / duplicated repeats (rules/context_filter.smk):
+# active only when thresholds are configured; values are frozen from
+# accuracy-suite TUNE data (docs/accuracy_v2_plan.md) and must never be tuned
+# on TEST data. null = filter off.
+_CF = config.get("context_filter") or {}
+_CF_ACTIVE = (_CF.get("max_depth_mult") is not None
+              or _CF.get("max_mq0_frac") is not None)
+
 def load_interval_chunks(fai_path, n_chunks):
     """Split whole contigs from a .fai into ~n balanced comma-joined interval
     strings (whole contigs only — required for GenomicsDBImport partitioning
@@ -211,11 +219,20 @@ if INDIVIDUAL_NAMES:
         expand(f"{VARIANT_DIR}/{{sample}}.filtered.vcf.gz.tbi", sample=INDIVIDUAL_NAMES),
         f"{VARIANT_DIR}/variant_summary.tsv",
     ]
+    if _CF_ACTIVE:
+        _ALL += expand(
+            [f"{VARIANT_DIR}/{{sample}}.ctxfiltered.vcf.gz",
+             f"{VARIANT_DIR}/{{sample}}.ctxfiltered.vcf.gz.tbi"],
+            sample=INDIVIDUAL_NAMES)
 if POOL_NAMES:
     _ALL += expand(f"{VARIANT_DIR}/{{sample}}.allele_counts.tsv.gz", sample=POOL_NAMES)
 
 rule all:
     input: _ALL
+
+# Context-filter chain (mean_depth_covered -> site_context -> context_filter).
+# Rules are inert unless the workflow is driven with context_filter thresholds.
+include: "rules/context_filter.smk"
 
 # ============================================================
 # PARABRICKS RULES (GPU)

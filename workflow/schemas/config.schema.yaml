@@ -102,6 +102,16 @@ properties:
       min_mapq_pass: {type: integer, minimum: 0, default: 1}
       min_alt_reads: {type: integer, minimum: 1, default: 2}
       min_alt_af: {type: number, minimum: 0, maximum: 1, default: 0.01}
+  context_filter:
+    type: object
+    description: >
+      Site context filters for collapsed/duplicated repeats: HIGH_DEPTH
+      (SITE_DP above max_depth_mult x mean covered depth) and HIGH_MQ0
+      (MAPQ0 read fraction above max_mq0_frac). Thresholds are frozen from
+      accuracy-suite TUNE data (docs/accuracy_v2_plan.md); null = off.
+    properties:
+      max_depth_mult: {type: ["number", "null"], minimum: 1}
+      max_mq0_frac: {type: ["number", "null"], minimum: 0, maximum: 1}
   reporting:
     type: object
     properties:

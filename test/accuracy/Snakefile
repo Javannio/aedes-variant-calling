@@ -76,15 +76,18 @@ if MODE == "v2":
             nsnps=1000, nindels=100)
     if PHASE in ("tune", "all"):
         DEPTHS = [10, 20]
-        LIBS_V2 = {"normal": LIBS["normal"]}
         _keep = {k: v for k, v in REGIONS.items() if v["role"] == "TUNE"}
         if PHASE == "tune":
             REGIONS = _keep
         else:
             REGIONS = {**_keep, **{k: v for k, v in REGIONS.items()
                                    if v["role"] == "TEST"}}
-    CLIP_MODES = ["off"]
+    elif PHASE == "test":
+        # results come from TEST blocks only (plan honesty rule 2); the TUNE
+        # blocks were consumed by the single tuning pass
+        REGIONS = {k: v for k, v in REGIONS.items() if v["role"] == "TEST"}
     if PHASE == "tune":
+        CLIP_MODES = ["off"]   # tuning: normal library, no clip ablation
         LIBS = {"normal": LIBS["normal"]}   # tuning uses the normal library only
     POOL["afs"] = []
     POOL["depths"] = []
@@ -133,6 +136,11 @@ P_CELLS = pool_cells() if MODE in ("grid", "pool", "smoke") else []
 EV_CELLS = [(r, k, d, l, c, s) for (r, k, d, l, c, s) in D_CELLS
             if k == "dip" and d in (10, 20)]
 
+# v2 TEST phase: the frozen context filters (config.yaml context_filter:) are
+# applied inside the nested pipeline, which emits the per-sample ctxfiltered
+# VCF (F3) next to the unfiltered cohort VCF (F0) for the B6/B7 ablation.
+_F3 = MODE == "v2" and PHASE in ("test", "all")
+
 rule all:
     input:
         [os.path.join(OUT, "summary", "grid.tsv")] if D_CELLS else [],
@@ -142,6 +150,8 @@ rule all:
         ([os.path.join(OUT, "summary", "tune_v2.grid.tsv"),
           os.path.join(OUT, "summary", "tune_v2.chosen.json")]
          if MODE == "v2" and PHASE in ("tune", "all") else []),
+        ([os.path.join(OUT, "summary", "claims_v2.tsv")]
+         if MODE == "v2" and PHASE in ("test", "all") else []),
 
 
 # ------------------------------------------------------------- region prep
@@ -311,6 +321,8 @@ rule run_pipeline:
                          "aligned", "cell_s{seed}.markdup.bam"),
         bai=os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
                          "aligned", "cell_s{seed}.markdup.bam.bai"),
+        f3=([os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+             "variants", "cell_s{seed}.ctxfiltered.vcf.gz")] if _F3 else []),
     params:
         cell=lambda wc: cell_path(wc.region, wc.kind, wc.depth, wc.lib, wc.clip, wc.seed),
         prep=lambda wc: os.path.join(OUT, wc.region, "prep"),
@@ -481,7 +493,7 @@ rule keep_evidence:
     shell:
         r"""
         C=$(dirname {output.slice}); mkdir -p $C
-        zcat {input.truth} | grep -v '^#' | awk -v OFS='\t' '{{print "REGION_1", $2-301, $2+300}}' \
+        zcat {input.truth} | grep -v '^#' | awk -v OFS='\t' '{{print "REGION_1", ($2-301 < 1 ? 1 : $2-301), $2+300}}' \
             > {output.bed}
         samtools view -b -L {output.bed} {input.bam} > {output.slice}
         samtools index {output.slice}
@@ -500,6 +512,103 @@ rule summarize_grid:
         os.path.join(OUT, "summary", "summarize_grid.log")
     shell:
         "python {SUITE}/scripts/summarize_grid.py --runs {OUT} > {output} 2>> {log}"
+
+# ================= v2 TEST phase: F3 scoring + B-claims ==================
+if _F3:
+
+    rule score_cell_f3:
+        input:
+            vcf=rules.run_pipeline.output.f3,
+            truth=lambda wc: os.path.join(OUT, wc.region, "prep", "truth.vcf.gz"),
+            sdf=lambda wc: os.path.join(OUT, wc.region, "prep", "sdf", "done"),
+            ubed=lambda wc: os.path.join(OUT, wc.region, "prep", "unique.bed"),
+            rbed=lambda wc: os.path.join(OUT, wc.region, "prep", "repeat.bed"),
+            cbed=lambda wc: os.path.join(OUT, wc.region, "prep", "collapsed.bed"),
+        output:
+            json=os.path.join(OUT, "summary", "cells_f3",
+                              "{region}__{kind}__{depth}__{lib}__{clip}__{seed}.json"),
+        wildcard_constraints:
+            kind="dip"
+        threads: 2
+        params:
+            sdfdir=lambda wc: os.path.join(OUT, wc.region, "prep", "sdf"),
+            cell=lambda wc: cell_path(wc.region, wc.kind, wc.depth,
+                                      wc.lib, wc.clip, wc.seed),
+        log:
+            os.path.join(OUT, "{region}",
+                         "{kind}_{depth}x_{lib}_clip{clip}_s{seed}", "score_f3.log")
+        shell:
+            r"""
+            mkdir -p {OUT}/summary/cells_f3
+            python {SUITE}/scripts/score_cell.py \
+                --calls {input.vcf} --truth {input.truth} --sdf {params.sdfdir} \
+                --unique-bed {input.ubed} --repeat-bed {input.rbed} \
+                --collapsed-bed {input.cbed} \
+                --region {wildcards.region} --kind {wildcards.kind} \
+                --depth {wildcards.depth} --lib {wildcards.lib} \
+                --clip {wildcards.clip} --seed {wildcards.seed} \
+                --vcfeval-out {params.cell}/vcfeval_f3 \
+                --out {output.json} 2>> {log}
+            """
+
+    # B3 (callable-truth recall) + B7 (F3 recall loss) support: BAM depth at
+    # every unique-context truth site, joined against the F0 and F3 calls.
+    rule truth_depths:
+        input:
+            bam=rules.run_pipeline.output.bam,
+            truth=lambda wc: os.path.join(OUT, wc.region, "prep", "truth.vcf.gz"),
+            f0=rules.run_pipeline.output.vcf,
+            f3=rules.run_pipeline.output.f3,
+        output:
+            json=os.path.join(OUT, "summary", "depths",
+                              "{region}__{kind}__{depth}__{lib}__{clip}__{seed}.json"),
+        wildcard_constraints:
+            kind="dip"
+        threads: 2
+        log:
+            os.path.join(OUT, "{region}",
+                         "{kind}_{depth}x_{lib}_clip{clip}_s{seed}", "depths.log")
+        shell:
+            r"""
+            mkdir -p {OUT}/summary/depths
+            python {SUITE}/scripts/truth_site_depths.py \
+                --truth {input.truth} --bam {input.bam} \
+                --calls {input.f0} --calls-f3 {input.f3} \
+                --out {output.json} 2>> {log}
+            """
+
+    rule summarize_v2:
+        input:
+            f0=expand(os.path.join(OUT, "summary", "cells",
+                      "{r}__{k}__{d}__{l}__{c}__{s}.json"),
+                      zip, r=[c[0] for c in D_CELLS], k=[c[1] for c in D_CELLS],
+                      d=[c[2] for c in D_CELLS], l=[c[3] for c in D_CELLS],
+                      c=[c[4] for c in D_CELLS], s=[c[5] for c in D_CELLS]),
+            f3=expand(os.path.join(OUT, "summary", "cells_f3",
+                      "{r}__{k}__{d}__{l}__{c}__{s}.json"),
+                      zip, r=[c[0] for c in D_CELLS if c[1] == "dip"],
+                      k=[c[1] for c in D_CELLS if c[1] == "dip"],
+                      d=[c[2] for c in D_CELLS if c[1] == "dip"],
+                      l=[c[3] for c in D_CELLS if c[1] == "dip"],
+                      c=[c[4] for c in D_CELLS if c[1] == "dip"],
+                      s=[c[5] for c in D_CELLS if c[1] == "dip"]),
+            depths=expand(os.path.join(OUT, "summary", "depths",
+                          "{r}__{k}__{d}__{l}__{c}__{s}.json"),
+                          zip, r=[c[0] for c in D_CELLS if c[1] == "dip"],
+                          k=[c[1] for c in D_CELLS if c[1] == "dip"],
+                          d=[c[2] for c in D_CELLS if c[1] == "dip"],
+                          l=[c[3] for c in D_CELLS if c[1] == "dip"],
+                          c=[c[4] for c in D_CELLS if c[1] == "dip"],
+                          s=[c[5] for c in D_CELLS if c[1] == "dip"]),
+        output:
+            os.path.join(OUT, "summary", "claims_v2.tsv")
+        params:
+            blocks=BLOCKS_TSV,
+        log:
+            os.path.join(OUT, "summary", "summarize_v2.log")
+        shell:
+            "python {SUITE}/scripts/summarize_v2.py --runs {OUT} "
+            "--blocks {params.blocks} > {output} 2>> {log}"
 
 # =========================== pool layer (claims P1-P3) =====================
 # Simulated pools: known AF at the three kdr codons on the real VGSC segment,
