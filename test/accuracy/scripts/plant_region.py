@@ -272,6 +272,9 @@ def main(argv=None):
     with open(f"{a.outdir}/truth.vcf", "w") as fh:
         fh.write("##fileformat=VCFv4.2\n")
         fh.write('##contig=<ID=REGION_1>\n')
+        fh.write('##INFO=<ID=CONTEXT,Number=1,Type=String,'
+                 'Description="unique|repeat|collapsed|diverged">\n')
+        fh.write('##INFO=<ID=TYPE,Number=1,Type=String,Description="snp|indel">\n')
         fh.write('##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n')
         fh.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tSAMPLE\n")
         for r in sorted(records, key=lambda x: x["pos"]):

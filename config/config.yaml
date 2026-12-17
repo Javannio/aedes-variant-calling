@@ -102,6 +102,16 @@ tools:
     # View settings
     output_type: "z"
 
+# Context filters for collapsed / duplicated repeats (rules/context_filter.smk).
+# FROZEN 2026-12-17 from the single v2 TUNE pass (blocks B13-B24, 10x/20x,
+# normal library; tune_filters.py --target 0.99 --min-calls 1000): mult 2.5
+# gave max recall 0.5894 with genotype-precision Wilson-95 lower bound 0.9947
+# (55 FP); the MQ0 dimension left every grid cell unchanged, so it stays off.
+# F0 baseline = both null. One tuning round per version (plan section 7).
+context_filter:
+  max_depth_mult: 2.5
+  max_mq0_frac: null
+
 # Pipeline execution
 execution:
   # Use conda environments (requires --use-conda)

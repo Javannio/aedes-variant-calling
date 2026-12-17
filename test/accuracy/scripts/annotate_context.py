@@ -21,16 +21,12 @@ def main(argv=None):
     op = gzip.open if a.ctx.endswith(".gz") else open
     ctx = {}
     with op(a.ctx, "rt") as fh:
-        header = None
         for line in fh:
             p = line.rstrip("\n").split("\t")
-            if header is None:
-                header = p
+            if len(p) < 4:
                 continue
-            row = dict(zip(header, p))
-            key = (row.get("chrom", row.get("#chrom")), int(row["pos"]))
-            ctx[key] = (row.get("site_dp", row.get("SITE_DP")),
-                        row.get("mq0f", row.get("MQ0F")))
+            # site_context.py output: chrom, pos, depth, mq0f (no header)
+            ctx[(p[0], int(p[1]))] = (p[2], p[3])
 
     with gzip.open(a.vcf, "rt") as fin, gzip.open(a.out, "wt") as fout:
         for line in fin:

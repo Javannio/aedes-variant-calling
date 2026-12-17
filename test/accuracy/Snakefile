@@ -140,7 +140,7 @@ rule all:
         [os.path.join(OUT, r, f"{k}_{d}x_{l}_clip{c}_s{s}", "evidence",
                       "truth_sites.bam") for (r, k, d, l, c, s) in EV_CELLS],
         ([os.path.join(OUT, "summary", "tune_v2.grid.tsv"),
-          os.path.join(OUT, "summary", "tune_v2.choice.tsv")]
+          os.path.join(OUT, "summary", "tune_v2.chosen.json")]
          if MODE == "v2" and PHASE in ("tune", "all") else []),
 
 
@@ -372,6 +372,9 @@ rule annotate_cell:
     threads: 2
     params:
         cell=lambda wc: cell_path(wc.region, wc.kind, wc.depth, wc.lib, wc.clip, wc.seed),
+    log:
+        os.path.join(OUT, "{region}", "{kind}_{depth}x_{lib}_clip{clip}_s{seed}",
+                     "annotate.log")
     shell:
         r"""
         C={params.cell}; mkdir -p $C/evidence
@@ -380,7 +383,7 @@ rule annotate_cell:
         python3 {REPO}/workflow/scripts/site_context.py \
             --bam {input.bam} --ref {input.ref} --vcf {input.vcf} \
             --out $C/evidence/context.tsv 2>> {log}
-        gzip -f $C/evidence/context.tsv && mv $C/evidence/context.tsv.gz {output.ctx}
+        gzip -f $C/evidence/context.tsv
         python3 {SUITE}/scripts/annotate_context.py \
             --vcf {input.vcf} --ctx {output.ctx} --out {output.avcf} 2>> {log}
         """
@@ -400,7 +403,7 @@ rule tune_v2:
                        s=[c[5] for c in D_CELLS if c[1] == "dip" and c[3] == "normal"]),
     output:
         grid=os.path.join(OUT, "summary", "tune_v2.grid.tsv"),
-        choice=os.path.join(OUT, "summary", "tune_v2.choice.tsv"),
+        choice=os.path.join(OUT, "summary", "tune_v2.chosen.json"),
     threads: 4
     run:
         if not MODE == "v2":
@@ -411,7 +414,7 @@ rule tune_v2:
         else:
             pairs = []
             for avcf, md in zip(input.avcfs, input.mdepths):
-                block = avcf.split(os.sep)[-3]          # block id = dir name
+                block = avcf.split(os.sep)[-4]          # OUT/BLOCK/cell/evidence/x.vcf.gz
                 truth = os.path.join(OUT, block, "prep", "truth.vcf.gz")
                 mean_depth = open(md).read().strip()
                 pairs.extend(["--pair", truth, avcf, mean_depth])
