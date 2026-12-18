@@ -64,13 +64,17 @@ normal library, all TEST blocks), same mpileup logic as `site_context.py`
 The v1 evidence prediction (dropout sites ≈ 0.2–0.5 MQ0F, correct hets ≈ 0)
 is **half right and half refuted**: correct hets are indeed MQ0F-clean, but
 the ten het→hom dropouts carry **zero** MAPQ0 signal and normal depth.
-The v1 chr2 failure mode — if it is one mechanism — is not the
-multi-mapping signature the plan anticipated, and it did not recur in any
-v2 block (B5 ≈ 0.0002). The mechanism stays **unresolved**, now with a
-measured negative: zygosity errors in v2 are rare, depth-normal and
-MQ0F-silent. Missed hets (the B3 shortfall) are only mildly MQ0F-elevated
-(4.4 % above 0.2): the recall loss is dominated by the caller and its
-DP/GQ masks, not by repeat mapping.
+Coordinates audit (all 10 events, every TEST block, no clustering): every
+dropout sits at **call DP 10–12 and GQ 21–32** — hard against the
+pipeline's own mask thresholds (`FMT/DP<10`, `FMT/GQ<20`), with slice
+SITE_DP 10–12 matching the call DP. These are allele-sampling events just
+over the mask boundary (an alt-fraction tip past 0.5 at ~11 reads), not
+mapping artifacts. The v1 chr2 failure mode — if it is one mechanism —
+is not the multi-mapping signature the plan anticipated, and it did not
+recur in any v2 block (B5 ≈ 0.0002); its mechanism stays **unresolved**.
+Missed hets (the B3 shortfall) are only mildly MQ0F-elevated (4.4 % above
+0.2): the recall loss is dominated by the caller and its DP/GQ masks,
+not by repeat mapping.
 
 ## TUNE, for contrast only (never claimed)
 
