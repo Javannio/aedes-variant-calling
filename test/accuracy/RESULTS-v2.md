@@ -106,6 +106,17 @@ which is why `max_mq0_frac` stayed null. Grid: `accuracy-v2/summary/tune_v2.grid
   summarizer draft read `ge20` (= GQ 10–19, empty at depth). The v2
   summarizer pools `ge30`+`ge999` for "GQ ≥ 20" as declared; v1 numbers
   stand as published. Fixed in `summarize_v2.py` (committed).
+- **Measured scope limit — targeted enrichment (post-hoc audit, labelled):**
+  running the F3 rule's inputs on the real field BAMs (SRR14609304/08,
+  VGSC-enriched pool-seq) gives kdr-site SITE_DP of 42–98 against genome
+  means of 9.5–10.3: with `mult 2.5` the depth filter *would* flag V410L,
+  V1016I and F1534C `HIGH_DEPTH` on enriched libraries. It never does in
+  practice: pool_seq reports read counts, never genotypes, and its paralog
+  guard is the P3 MAPQ0 audit (F1534C real-data MQ0F = 1.0, reconfirmed).
+  The frozen filter's validated domain is approximately uniform individual
+  WGS coverage (B7); targeted/enriched individual libraries are outside it
+  and must not be F3-filtered without re-deriving mean depth over the
+  enriched domain.
 - One tuning round, per plan §7.3. Any next attempt is v3 with new blocks.
 
 ## Provenance
