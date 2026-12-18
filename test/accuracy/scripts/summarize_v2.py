@@ -15,10 +15,15 @@ Metric definitions (genotype join over unique-context truth, per cell JSON):
   allele_precision = (tp_gt + gt_wrong) / (tp_gt + gt_wrong + fp)
   gt_precision     = tp_gt / (tp_gt + gt_wrong + fp)
   recall           = (tp_gt + gt_wrong) / (tp_gt + gt_wrong + fn)
-  gq20_error_rate  = errors / calls among GQ>=20 (errors include FP)
+  gq20_error_rate  = errors / calls with GQ >= 20 = score_cell bins
+                     ge30 (GQ 20-29) + ge999 (GQ >= 30); the ge20 bin is
+                     GQ 10-19 (score_cell names bins by their upper edge)
   het_hom_rate     = het_to_hom / het_truth
+B1/B2 verdicts use the Wilson LOWER bound as declared; B3/B4/B5 verdicts use
+the point estimate (the declarations state the bound only for B1/B2).
 B6/B7 pair F3 against F0 on the normal library; B3 uses the truth-depth
 JSONs (BAM depth >= 10 at the truth site, exact-allele match).
+Claim scope is blocks present in the run (TEST blocks in phase=test).
 """
 
 import argparse
@@ -50,15 +55,19 @@ def cell_metrics(d, blocks):
     gw = g.get("gt_wrong", 0)
     fp = g.get("fp", 0)
     fn = g.get("fn", 0)
-    e20 = ((g.get("gq_err") or {}).get("ge20")) or {}
-    n20 = e20.get("n", 0) or 0
-    err20 = int(round(e20["err"] * n20)) if (n20 and e20.get("err") is not None) else 0
+    ge = g.get("gq_err") or {}
+    n20 = e20 = 0
+    for b in ("ge30", "ge999"):
+        x = ge.get(b) or {}
+        n20 += x.get("n", 0) or 0
+        if x.get("n") and x.get("err") is not None:
+            e20 += int(round(x["err"] * x["n"]))
     return dict(region=d["region"], tertile=blocks.get(d["region"], "?"),
                 kind=d["kind"], depth=d["depth"], lib=d["lib"],
                 clip=d["clip"], seed=d["seed"],
                 n_calls=tp + gw + fp, allele_tp=tp + gw, gt_tp=tp,
                 n_truth=tp + gw + fn, het_truth=g.get("het_truth", 0),
-                het_hom=g.get("het_to_hom", 0), gq20_n=n20, gq20_err=err20)
+                het_hom=g.get("het_to_hom", 0), gq20_n=n20, gq20_err=e20)
 
 
 def sel(cells, **kw):
@@ -82,7 +91,7 @@ def pool(cells, num, den):
     return sum(num(c) for c in cells), sum(den(c) for c in cells)
 
 
-def rate_row(scope, k, n, target, cmp, min_calls):
+def rate_row(scope, k, n, target, cmp, min_calls, verdict_on="est"):
     if not n:
         return dict(scope=scope, n=n, est=None, lo=None, hi=None,
                     verdict="NO_DATA")
@@ -90,6 +99,8 @@ def rate_row(scope, k, n, target, cmp, min_calls):
     lo, hi = wilson(k, n)
     if n < min_calls:
         v = "NOT_RESOLVABLE"
+    elif verdict_on == "lo":
+        v = "PASS" if (lo is not None and cmp(lo, target)) else "FAIL"
     else:
         v = "PASS" if cmp(est, target) else "FAIL"
     return dict(scope=scope, n=n, est=est, lo=lo, hi=hi, verdict=v)
@@ -166,7 +177,7 @@ def main(argv=None):
         k, n = pool([c for c in cells if c["region"] == b],
                     lambda c: c["allele_tp"], lambda c: c["n_calls"])
         rows.append(rate_row(f"block {b}", k, n, 0.99,
-                             lambda e, t: e >= t, a.min_calls))
+                             lambda e, t: e >= t, a.min_calls, verdict_on="lo"))
     pk, pn = pool(cells, lambda c: c["allele_tp"], lambda c: c["n_calls"])
     show("B1", rows, rate_row("low+mid pooled", pk, pn, 0.99,
                               lambda e, t: e >= t, a.min_calls))
@@ -184,14 +195,14 @@ def main(argv=None):
         k, n = pool([c for c in cells if c["region"] == b],
                     lambda c: c["gt_tp"], lambda c: c["n_calls"])
         rows.append(rate_row(f"block {b}", k, n, 0.98,
-                             lambda e, t: e >= t, a.min_calls))
+                             lambda e, t: e >= t, a.min_calls, verdict_on="lo"))
     pk, pn = pool(cells, lambda c: c["gt_tp"], lambda c: c["n_calls"])
     show("B2", rows, rate_row("low+mid pooled", pk, pn, 0.98,
                               lambda e, t: e >= t, a.min_calls))
 
     # B3: recall among callable truth (BAM depth >= 10), >=20x normal, low
     rows, pk, pn, fk, fn_ = [], 0, 0, 0, 0
-    for b in tertile_blocks.get("low", []):
+    for b in sorted({k[0] for k in depths if blocks.get(k[0]) == "low"}):
         keys = [k for k in depths
                 if k[0] == b and k[1] in (20, 30) and k[2] == "normal"
                 and k[3] == "off"]
@@ -240,9 +251,11 @@ def main(argv=None):
     hr["verdict"] = "REPORT"
     print_row("B5", hr, "report-only in high")
 
-    # B6: gt precision F3 >= F0 per high-tertile block (normal lib)
+    # B6: gt precision F3 >= F0 per high-tertile block present in the run
     rows = []
-    for b in tertile_blocks.get("high", []):
+    hblocks = sorted({c["region"] for c in
+                      sel(dip, lib="normal", clip="off", tertiles=["high"])})
+    for b in hblocks:
         bc = sel(dip, lib="normal", clip="off", blocks=[b])
         keys = [(c["region"], c["depth"], c["lib"], c["clip"], c["seed"])
                 for c in bc]
