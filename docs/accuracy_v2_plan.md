@@ -5,6 +5,17 @@ by the repository owner on 2026-12-08 ("proceed"). Frozen at tag
 `accuracy-claims-v2` before any v2 cell was run. No v2 results exist; every
 results cell below is `TBD`.
 
+> **Note (2026-12-24):** the separate low-coverage clip/mask track from
+> 2026-11-14–16 (post-split genotype mask, callable-GQ stats + missingness
+> gate, insert-peak gate, and a planned `bamutil clipOverlap` end-to-end
+> rerun of SRR28244592/SRR17521326) was **superseded by this v2 campaign**:
+> overlap handling lives in the test harness (`trim_overlap`, the A5
+> clip-on coverage-collapse expectation), and the frozen thresholds were
+> tuned against the main-line (cohort-level) genotype filter, which that
+> track would have changed. The unmerged work is preserved at local branch
+> `wip/nov16-lowcov` (commit `ee369c5`, "WIP snapshot ... local only, do
+> not push"). v2 results are in `test/accuracy/RESULTS-v2.md`.
+
 ## 1. What v1 taught us (and why v2 changes the design)
 
 1. Accuracy depended on the block: clean TUNE block precision ≈ 0.9995, repeat-collapsed TEST block 0.63.
