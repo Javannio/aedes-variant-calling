@@ -13,7 +13,7 @@ haplotig: mask only the duplicated interval, realign, and compare depth
 and allele fraction before/after. If real duplication: do not mask;
 report the combined count.
 
-## Evidence: the scaffold is an unpurged haplotig
+## Evidence: the scaffold is a likely unpurged haplotig
 
 | Fact | Measurement |
 |---|---|
@@ -26,15 +26,16 @@ report the combined count.
 | Copy number (WGS ~4×) | per-copy depth 2.8–3.6×, combined 6.4× vs local single-copy flanks 4.1–5.0× → **1.3–1.6×**, not the ~2.0× a fixed real duplication would give |
 | Multimapping | all reads at both loci MAPQ 0 with an ~50/50 primary split; zero shared primary names; pools split equally (15.8×/15.8× and 10.9×/10.7×) |
 
-Caveat, stated honestly: the combined depth is 1.3–1.6× single-copy
-rather than a textbook 1.0× — local depth variance and the internal
-duplicated segment can account for part of that, and a polymorphic
-partial duplication in wild populations cannot be fully excluded from
-two samples. The structural evidence (unplaced, zero-SNP, internal
-re-duplicate, no zero-depth unique content) is nevertheless unambiguous,
-and the masking experiment is safe for the F1534C question either way:
-the two copies are allele-identical at the site, so combining them gives
-the same answer under both hypotheses.
+Caveat, stated honestly: "likely haplotig", not proven. The zero-SNP
+identity fits an assembly duplicate but also a very recent real
+duplication — copy number is what separates the two, and **1.3–1.6×
+combined depth from two low-coverage (~4×) samples is suggestive only**.
+Deeper WGS samples would settle it much better. The structural evidence
+(unplaced leftover, zero SNPs with assembly-style indels, internal
+re-duplicate, no zero-depth unique content) all points the same way, and
+the masking experiment is safe for the F1534C question either way: the
+two copies are allele-identical at the site, so combining them gives the
+same answer under both hypotheses.
 
 ## Masking experiment
 
@@ -61,18 +62,25 @@ unchanged by construction; what changes is that the calls become
 ## Verdict
 
 - **Resolved for the Colinas validation pools** (≥ 20 unique reads):
-  F1534C C-allele fraction **0.884 (99/112)** in the susceptible pool and
-  **1.000 (79/79)** in the kdr pool. F1534C is effectively fixed in both
-  pools and does not discriminate the permethrin phenotype; V410L/V1016I
-  remain the informative kdr markers.
+  F1534C C-allele fraction is **high in both pools** — 0.884 (99/112) in
+  the susceptible (dead) pool and 1.000 (79/79) in the kdr pool. That is
+  a small contrast and **no phenotype claim is made from it**; the number
+  is specific to these Colinas pools and must not be generalised to
+  other strains or populations (e.g. Jamaica). V410L/V1016I remain the
+  informative kdr markers.
 - **Coverage-limited for the two WGS samples** (18 and 4 unique reads):
   direction consistent (C in the Florida sample, ref in the Australian
   one) but below the bar.
 - **Pipeline recommendation (not applied):** exclude `NW_018735214.1`
-  from the alignment reference. Expected effect: F1534C becomes a normal
-  callable site (MAPQ 60, full depth); the only other affected calls
-  would be ~30 spurious 1–2 bp indels across the 31 kb interval, which
-  callers already suppress as MAPQ-0 artifacts today.
+  from the alignment reference as a new reference **version** (the
+  haplotig call stays "likely" — deeper WGS copy-number evidence would
+  firm it up; the site-level answer is unaffected either way). Expected
+  effect: F1534C becomes a normal callable site (MAPQ 60, full depth);
+  the only other affected calls would be ~30 spurious 1–2 bp indels
+  across the 31 kb interval, which callers already suppress as MAPQ-0
+  artifacts today. Before any accuracy claim is made for the new
+  reference, V410L/V1016I and the accuracy suite must be rerun on it;
+  `accuracy-claims-v2` (frozen on the current reference) is left as is.
 
 ## Reproduce (core commands)
 
