@@ -76,12 +76,22 @@ PARABRICKS_IMAGE = config["tools"].get("parabricks", {}).get("image", "nvcr.io/n
 PARABRICKS_MODE = config["tools"].get("parabricks", {}).get("mode", "deepvariant")
 USE_EXISTING_BAM = config["tools"].get("parabricks", {}).get("use_existing_bam", False)  # "deepvariant" or "haplotypecaller"
 
+# GLnexus joint-genotyping knobs (tools.glnexus in config.yaml): shards > 1
+# splits the reference into balanced whole-contig chunks and runs GLnexus
+# per chunk with --bed at mem_gb each (bounds peak memory for cohorts);
+# shards = 1 keeps the single-pass behaviour. Falls back to single-pass
+# when the .fai is not available at DAG-build time.
+_GLN = config["tools"].get("glnexus") or {}
+GLN_SHARDS = _GLN.get("shards", 1) or 1
+GLN_MEM_GB = _GLN.get("mem_gb", 8) or 8
+
 # Typed sample sheet: every sample declares its type; validated against
 # workflow/schemas/samples.schema.yaml before any rule runs.
 _WORKFLOW_DIR = os.path.dirname(os.path.abspath(workflow.snakefile))
 SCRIPTS_DIR = os.path.join(_WORKFLOW_DIR, "scripts")
 sys.path.insert(0, SCRIPTS_DIR)
 from sample_sheet import load_samples, require_implemented_types, samples_by_type
+from glnexus_sharding import balanced_contig_chunks, bed_lines
 
 SAMPLES = load_samples(
     SAMPLES_SHEET,
@@ -502,30 +512,91 @@ else:
 
 if USE_PARABRICKS and PARABRICKS_MODE == "deepvariant":
 
-    rule genotype_gvcfs:
-        input:
-            gvcfs=expand(f"{VARIANT_DIR}/{{sample}}.g.vcf.gz", sample=INDIVIDUAL_NAMES),
-            gates=GATE_FILES,
-            ref=REF_ABS
-        output:
-            vcf=f"{VARIANT_DIR}/cohort.raw.vcf.gz",
-            tbi=f"{VARIANT_DIR}/cohort.raw.vcf.gz.tbi"
-        threads: THREADS
-        log: f"{LOGS_DIR}/genotype_gvcfs.log"
-        conda: "../config/environment.yaml"
-        shell:
-            """
-            mkdir -p {VARIANT_DIR} {LOGS_DIR}
-            rm -rf {VARIANT_DIR}/.glnexus.db
-            glnexus_cli --config DeepVariant \
-                --dir {VARIANT_DIR}/.glnexus.db \
-                --mem-gbytes 8 --threads {threads} \
-                {input.gvcfs} \
-                2> {log} \
-                | bcftools view -Oz -o {output.vcf}
-            rm -rf {VARIANT_DIR}/.glnexus.db
-            bcftools index -t {output.vcf}
-            """
+    GLN_CHUNKS = balanced_contig_chunks(REF_FAI, GLN_SHARDS)
+    if GLN_SHARDS > 1 and GLN_CHUNKS is None:
+        print(f"Warning: tools.glnexus.shards={GLN_SHARDS} requested but the "
+              f"reference .fai is unavailable; using single-pass GLnexus")
+
+    if GLN_CHUNKS:
+
+        rule glnexus_shard:
+            input:
+                gvcfs=expand(f"{VARIANT_DIR}/{{sample}}.g.vcf.gz", sample=INDIVIDUAL_NAMES),
+                gates=GATE_FILES,
+                ref=REF_ABS
+            output:
+                vcf=f"{VARIANT_DIR}/cohort.shard{{shard}}.vcf.gz",
+                tbi=f"{VARIANT_DIR}/cohort.shard{{shard}}.vcf.gz.tbi"
+            wildcard_constraints:
+                shard="|".join(str(i) for i in range(len(GLN_CHUNKS)))
+            threads: THREADS
+            log: f"{LOGS_DIR}/glnexus_shard_{{shard}}.log"
+            conda: "../config/environment.yaml"
+            params:
+                bed=lambda wc: bed_lines(GLN_CHUNKS[int(wc.shard)])
+            shell:
+                r"""
+                mkdir -p {VARIANT_DIR} {LOGS_DIR}
+                printf '%s\n' '{params.bed}' > {VARIANT_DIR}/.glnexus_shard_{wildcards.shard}.bed
+                rm -rf {VARIANT_DIR}/.glnexus_shard_{wildcards.shard}.db
+                glnexus_cli --config DeepVariant \
+                    --bed {VARIANT_DIR}/.glnexus_shard_{wildcards.shard}.bed \
+                    --dir {VARIANT_DIR}/.glnexus_shard_{wildcards.shard}.db \
+                    --mem-gbytes {GLN_MEM_GB} --threads {threads} \
+                    {input.gvcfs} \
+                    2> {log} \
+                    | bcftools view -Oz -o {output.vcf}
+                rm -rf {VARIANT_DIR}/.glnexus_shard_{wildcards.shard}.db \
+                       {VARIANT_DIR}/.glnexus_shard_{wildcards.shard}.bed
+                bcftools index -t {output.vcf}
+                """
+
+        # Gather: shards are disjoint whole-contig sets in .fai order, so
+        # concat in shard order is deterministic and complete.
+        rule genotype_gvcfs:
+            input:
+                shards=[f"{VARIANT_DIR}/cohort.shard{i}.vcf.gz"
+                        for i in range(len(GLN_CHUNKS))],
+                ref=REF_ABS
+            output:
+                vcf=f"{VARIANT_DIR}/cohort.raw.vcf.gz",
+                tbi=f"{VARIANT_DIR}/cohort.raw.vcf.gz.tbi"
+            threads: 2
+            log: f"{LOGS_DIR}/genotype_gvcfs.log"
+            conda: "../config/environment.yaml"
+            shell:
+                r"""
+                mkdir -p {VARIANT_DIR} {LOGS_DIR}
+                bcftools concat -a -Oz -o {output.vcf} {input.shards} 2> {log}
+                bcftools index -t -f {output.vcf}
+                """
+
+    else:
+
+        rule genotype_gvcfs:
+            input:
+                gvcfs=expand(f"{VARIANT_DIR}/{{sample}}.g.vcf.gz", sample=INDIVIDUAL_NAMES),
+                gates=GATE_FILES,
+                ref=REF_ABS
+            output:
+                vcf=f"{VARIANT_DIR}/cohort.raw.vcf.gz",
+                tbi=f"{VARIANT_DIR}/cohort.raw.vcf.gz.tbi"
+            threads: THREADS
+            log: f"{LOGS_DIR}/genotype_gvcfs.log"
+            conda: "../config/environment.yaml"
+            shell:
+                """
+                mkdir -p {VARIANT_DIR} {LOGS_DIR}
+                rm -rf {VARIANT_DIR}/.glnexus.db
+                glnexus_cli --config DeepVariant \
+                    --dir {VARIANT_DIR}/.glnexus.db \
+                    --mem-gbytes {GLN_MEM_GB} --threads {threads} \
+                    {input.gvcfs} \
+                    2> {log} \
+                    | bcftools view -Oz -o {output.vcf}
+                rm -rf {VARIANT_DIR}/.glnexus.db
+                bcftools index -t {output.vcf}
+                """
 
 else:
 

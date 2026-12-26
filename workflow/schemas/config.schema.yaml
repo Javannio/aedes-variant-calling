@@ -79,6 +79,16 @@ properties:
           image: {type: string}
           mode: {type: string, enum: [deepvariant, haplotypecaller]}
           use_existing_bam: {type: boolean}
+      glnexus:
+        type: object
+        description: >
+          GLnexus joint genotyping of DeepVariant gVCFs. shards > 1 enables
+          balanced whole-contig region sharding (GLnexus --bed per chunk,
+          shard VCFs concatenated) with a per-run memory cap of mem_gb;
+          shards = 1 keeps the single-pass default.
+        properties:
+          shards: {type: integer, minimum: 1, default: 1}
+          mem_gb: {type: integer, minimum: 1, default: 8}
   execution: {type: object}
   qc:
     type: object

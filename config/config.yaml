@@ -102,6 +102,16 @@ tools:
     # View settings
     output_type: "z"
 
+  # Joint genotyping of DeepVariant gVCFs (GLnexus). shards: 1 = the
+  # single-pass default; >1 splits the reference into that many balanced
+  # whole-contig chunks, runs GLnexus per chunk with --bed and concatenates
+  # the shard VCFs - this bounds peak memory for large cohorts (contigs are
+  # never split, so the gather stays deterministic). mem_gb is the
+  # per-run --mem-gbytes cap (was hardcoded to 8).
+  glnexus:
+    shards: 1
+    mem_gb: 8
+
 # Pipeline execution
 execution:
   # Use conda environments (requires --use-conda)
