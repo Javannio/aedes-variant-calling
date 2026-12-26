@@ -115,6 +115,16 @@ def main_tests():
     assert len(calls) == 2  # both MAPQ passes ran
     print("ok: cmd_targets writes the report (stubbed mpileup, 2 passes)")
 
+    # 7. counting-drift guard: q1 (MAPQ-filtered) must be a subset of q0
+    q0 = {("chr1", 100): ("A", 12, counts(ref=4, C=6))}
+    q1_bad = {("chr1", 100): ("A", 6, counts(ref=2, C=9))}   # 11 > 10
+    try:
+        pr.assemble_target_rows("pool1", targets, fai, q0, q1_bad)
+        raise AssertionError("counting-drift guard did not fire")
+    except ValueError as e:
+        assert "counting drift" in str(e)
+    print("ok: counting-drift guard fires (callable_acgt > acgt_total)")
+
     print("\nAll pileup report tests passed.")
 
 

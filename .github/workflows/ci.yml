@@ -22,6 +22,7 @@ jobs:
           python tests/test_sample_sheet.py
           python tests/test_qc_gates.py
           python tests/test_pileup_report.py
+          python tests/test_paralog_decoy.py
           python tests/test_filter_tags.py
           python tests/test_config_schema.py
 

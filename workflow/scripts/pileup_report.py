@@ -156,6 +156,12 @@ def assemble_target_rows(sample, targets, fai_lengths, q0, q1):
         callable_acgt = 0
         if c1 is not None:
             callable_acgt = c1["ref"] + sum(c1[b] for b in ACGT)
+        if callable_acgt > acgt_total or acgt_total > d0:
+            raise ValueError(
+                f"counting drift at {chrom}:{pos} for target {t['name']}: "
+                f"callable_acgt={callable_acgt} acgt_total={acgt_total} "
+                f"depth_total={d0} (the MAPQ-filtered pass must be a subset "
+                f"of the all-reads pass, and acgt cannot exceed depth)")
         mapq0_frac = 1.0 - (callable_acgt / acgt_total) if acgt_total else 0.0
         if callable_acgt == 0 and acgt_total > 0:
             status = "MAPQ0_ONLY"
