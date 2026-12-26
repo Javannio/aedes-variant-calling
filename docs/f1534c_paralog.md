@@ -49,21 +49,29 @@ supplementary-flagged records excluded), realign against the chr3
 
 | Sample | BEFORE (chr3 + scaffold, unique) | AFTER (masked, realigned) | MAPQ after |
 |---|---|---|---|
-| SRR14609304 (susceptible pool) | 99 C / 13 A, depth 112 | identical: 99 C / 13 A, depth 112 | 112/112 reads MAPQ 60 |
-| SRR14609308 (kdr pool) | 79 C / 0 A, depth 79 | identical: 79 C / 0 A, depth 79 | 80 MAPQ 60, 1 MAPQ 0 |
+| SRR14609304 (susceptible pool) | 98 C / 14 A, depth 112 (54+58) | identical: 98 C / 14 A, depth 112 | 112/112 reads MAPQ 60 |
+| SRR14609308 (kdr pool) | 84 C / 0 A, depth 84 (42+42) | identical: 84 C / 0 A, depth 84 | 84/84 reads MAPQ 60 |
 | SRR28244592 (WGS, Florida 2014) | 18 C, depth 18 | identical, depth 18 | 18/18 MAPQ 60 |
 | SRR17521326 (WGS, Australia 2020) | 4 A (ref), depth 4 | identical, depth 4 | 4/4 MAPQ 60 |
 
-Depth conservation is exact (112 = 55+57, 79 = 42+37, 18 = 6+12, 4 = 1+3):
-the realignment recovered every unique fragment and invented none. AF is
-unchanged by construction; what changes is that the calls become
+Depth conservation is exact (112 = 54+58, 84 = 42+42): the realignment
+recovered every unique fragment and invented none, and the conservation
+holds allele-for-allele (14 A + 98 C and 0 A + 84 C before and after).
+AF is unchanged by construction; what changes is that the calls become
 **unique — MAPQ 0 → 60**.
+
+Audit note (2026-12-26): the Colinas rows above were re-derived with the
+exact commands in "Reproduce"; an earlier draft of this table carried
+inconsistent figures for SRR14609308 (depth 79 with a "80 MAPQ 60, 1
+MAPQ 0" histogram = 81 reads) that did not reproduce and are superseded.
+The two WGS rows (18 = 6+12, 4 = 1+3) were not re-verified in that audit
+and should be re-run before being quoted.
 
 ## Verdict
 
 - **Resolved for the Colinas validation pools** (≥ 20 unique reads):
-  F1534C C-allele fraction is **high in both pools** — 0.884 (99/112) in
-  the susceptible (dead) pool and 1.000 (79/79) in the kdr pool. That is
+  F1534C C-allele fraction is **high in both pools** — 0.875 (98/112) in
+  the susceptible (dead) pool and 1.000 (84/84) in the kdr pool. That is
   a small contrast and **no phenotype claim is made from it**; the number
   is specific to these Colinas pools and must not be generalised to
   other strains or populations (e.g. Jamaica). V410L/V1016I remain the
